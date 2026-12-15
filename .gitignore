@@ -2,4 +2,4 @@
 /data/*
 config
 /.vscode
-
+/examples/data/
