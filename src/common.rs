@@ -1,3 +1,4 @@
+use crate::complementary::ComplementaryTest;
 use crate::split::Split;
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -103,6 +104,17 @@ pub(crate) enum SubCommand {
 
     /// Test data automatically with multiple configurations, optionally with the use of user-provided block size (-b)
     Autotest {},
+
+    /// Run one complementary test, aimed at structure the histogram search cannot see.
+    ///
+    /// Options of cooltest itself go before `complementary`, the test's own after its name:
+    /// `cooltest data.bin -b 256 complementary pair-difference --lane 32`. -k and --split do not
+    /// apply. -a, -t, -j and -q work as for the histogram search, and the exit code is the same: 1
+    /// when the randomness hypothesis is rejected.
+    Complementary {
+        #[command(subcommand)]
+        test: ComplementaryTest,
+    },
 }
 
 fn parse_block_size(s: &str) -> Result<usize, String> {

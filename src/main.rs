@@ -2,6 +2,7 @@ mod autotest;
 mod bitslice;
 mod bottomup;
 mod common;
+mod complementary;
 mod results;
 mod split;
 #[cfg(test)]
@@ -16,6 +17,7 @@ use common::{
     load_data, set_quiet, statusln, validate_args, warn_if_underpowered, whole_blocks, Res,
     SubCommand,
 };
+use complementary::complementary;
 use results::{describe_count, results};
 use split::{ln_correction, split_blocks, Blocks, Split, DEFAULT_NO_SPLIT_MAX_K};
 use std::fs;
@@ -89,7 +91,8 @@ fn run(mut args: Args) -> Res<bool> {
         statusln!("--seed only affects --split random.");
     }
 
-    if args.block > 600 {
+    let histogram_search = !matches!(args.subcommand, Some(SubCommand::Complementary { .. }));
+    if args.block > 600 && histogram_search {
         statusln!(
             "With block size {}, the computation can take long time, consider using smaller block size.",
             args.block
@@ -99,6 +102,7 @@ fn run(mut args: Args) -> Res<bool> {
     match args.subcommand.clone() {
         Some(SubCommand::Evaluate { dis_path }) => run_evaluate(&mut args, &dis_path),
         Some(SubCommand::Autotest {}) => autotest(args),
+        Some(SubCommand::Complementary { test }) => complementary(&args, &test),
         None => run_bottomup(&args),
     }
 }

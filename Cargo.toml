@@ -17,6 +17,7 @@ pyo3 = { version = "0.19", optional = true, features = ["auto-initialize"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 binomtest = "0.1"
+statrs = "0.16"
 indicatif = "0.17"
 rand = "0.10.5"
 

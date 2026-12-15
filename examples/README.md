@@ -26,6 +26,7 @@ python generate_data.py
 | 5 | [Use the exit code in a script](05-exit-code.md) | `--exit-code` and `-q` for automated checks |
 | 6 | [Larger blocks, multiple threads](06-threads.md) | `-t`, and how the search cost scales with block size and `k` |
 | 7 | [Choose how the data are split](07-split-modes.md) | The five `--split` modes, and a pattern that contiguous halves miss |
+| 8 | [Run a complementary test](08-complementary-tests.md) | The `complementary` subcommand, and a generator that passes the histogram search but is linear |
 
 ## Files in this folder
 

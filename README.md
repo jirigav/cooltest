@@ -72,6 +72,43 @@ With contiguous halves, a pattern that changes along the file is learned on the 
 With `--split none` the distinguisher is chosen on the same data it is evaluated on, so its p-value is multiplied by the number of distinct Boolean functions of at most `k` bits of a block that the search chooses from (22 050 922 880 for the default 128-bit blocks and `k = 3`), which keeps the test valid (Bonferroni correction). This uses all of the data for both steps and usually detects non-randomness with less data than a split, but the correction grows very fast with `k`: for wide histograms, such as the 8-bit histograms of `autotest`, a split is the better choice. That is why `--split default` uses no split up to `k = 4` and the golden-ratio split above it; `autotest` chooses per configuration.
 
 
+### Complementary tests
+
+The histogram search finds a Boolean function of at most `k` bits of one block. Some structure never fits in such a function. The `complementary` subcommand runs one of three tests aimed at it:
+
+```
+cooltest <file> [cooltest options] complementary <test> [test options]
+```
+
+| Test | Looks for | Uses | Own options |
+| --- | --- | --- | --- |
+| `pair-difference` | a bias in the difference `D` of two related outputs: bits of `D` that are not fair coins, over all of `D` or in one lane (word) of it, or lanes of `D` with at most 2 set bits that occur too often. The p-value is 4 times the smallest of the four | `-b`: the two halves of a block form a pair (SAC data, `-b` twice the output size), or with `--pairing consecutive` each block and the next (counter and low-Hamming-weight data, `-b` the output size) | `--pairing halves\|consecutive`, `--lane 8\|16\|32\|64` (default 32) |
+| `linear-complexity` | a linear recurrence over GF(2), however many blocks or bits it spans (Mersenne Twister, xorshift, LFSRs, the lowest bit of a lagged Fibonacci generator): the Berlekamp–Massey linear complexity of every bit position of the block, which is about half the length for random bits | `-b`: one lane per bit of the block | `--length` (default 100 000 bits per lane; detects a recurrence of degree up to about half of it) |
+| `collision` | too few repeated values (a block cipher with a small block in counter mode never repeats an output) or too many (output that takes fewer values than it should); two-sided | not `-b` | `--width` (8 to 64 bits per value, default 32) |
+
+Options of CoolTest itself go before `complementary`, for example `cooltest data.bin -b 256 complementary pair-difference`. `-k` and `--split` do not apply. `-a`, `-t`, `-j` and `-q` and the exit code work as for the histogram search. Each test computes a fixed set of statistics, so it needs no held-out data and only a small correction.
+
+On the SAC data of the paper's benchmark, the pair-difference test detects more rounds than the histogram search with `k = 3` (default split, alpha 1e-4):
+
+| Function | Histogram search, 100 MB / 1 GB | Pair-difference, 100 MB / 1 GB |
+| --- | --- | --- |
+| MD5 | 13 / 14 | 21 / 22 |
+| Simon | 17 / 18 | 18 / 19 |
+| Speck | 7 / 8 | 8 / 9 |
+| SHA-1 | 17 / 18 | 18 / 19 |
+| SHA-256 | 13 / 13 | 13 / 14 |
+| SHACAL-2 | 8 / 9 | 9 / 9 |
+| MD6 | 10 / 10 | 10 / 10 |
+
+On 100 MB of generator output, the linear-complexity test rejects MT19937, xorshift128, an additive lagged Fibonacci generator and Java's `Random`, and the collision test rejects Speck32/64 in counter mode and 32-bit words of even parity. The histogram search misses all of these except xorshift128 at `-b 256 -k 4` and Java's `Random`, and SplitMix64 passes all three tests.
+
+Time on one thread, for 100 MB of data:
+- `pair-difference`: about 0.1 s.
+- `collision`: about 0.5 s; it sorts a copy of the values, 4 bytes each up to `--width 32` and 8 bytes above.
+- `linear-complexity`: about 4 s with `-b 128` and the default length. The time grows in proportion to `-b` and to the square of `--length`, not with the size of the file, and `-t` splits the lanes between threads.
+
+See [example 8](examples/08-complementary-tests.md) for a run.
+
 ### Alternative p-value computation
 
 For a more precise p-value computation, the python library SciPy can be used. 
