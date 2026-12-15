@@ -2,8 +2,8 @@
 
 use crate::common::{statusln, whole_blocks, Res};
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize};
 use rand::prelude::*;
+use serde::{Deserialize, Serialize};
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Split {
@@ -106,7 +106,7 @@ fn random_mask(n_blocks: usize, seed: u64) -> Vec<u64> {
     let target = n_blocks / 2;
     let mut count: usize = mask.iter().map(|w| w.count_ones() as usize).sum();
     while count != target {
-        let i = (rng.next_u64() as u128 * n_blocks as u128 >> 64) as usize;
+        let i = ((rng.next_u64() as u128 * n_blocks as u128) >> 64) as usize;
         let (word, bit) = (&mut mask[i / 64], 1u64 << (i % 64));
         let searched = *word & bit != 0;
         if count > target && searched {
@@ -333,7 +333,7 @@ pub(crate) fn split_blocks(
     split: Split,
     seed: u64,
 ) -> Res<Halves<'_>> {
-    let (all, _) = whole_blocks(raw, block_size, false)?;
+    let all = whole_blocks(raw, block_size)?;
     let block_bytes = block_size / 8;
     let n_blocks = all.len() / block_bytes;
     let division = match split {
@@ -418,13 +418,8 @@ pub(crate) fn bonferroni(p: f64, ln_factor: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-
-use super::*;
-    fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
-        let mut dst = vec![0u8; n];
-        SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
-        dst
-    }
+    use super::*;
+    use crate::tests::random_bytes;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-9 * b.abs().max(1.0)
@@ -571,6 +566,9 @@ use super::*;
         assert_eq!(contiguous.test().contiguous(), Some(&all[500 * 16..]));
         expect_blocks(contiguous.search(), &blocks[..500], "contiguous search");
         expect_blocks(contiguous.test(), &blocks[500..], "contiguous test");
+        // Odd block count: the extra block goes to the testing half.
+        let odd = split_blocks(&raw[..15 * 16], 128, Split::Contiguous, 0).unwrap();
+        assert_eq!((odd.search().len(), odd.test().len()), (7, 8));
 
         let none = split_blocks(&raw, 128, Split::None, 0).unwrap();
         assert_eq!(none.search().contiguous(), Some(all));

@@ -274,15 +274,10 @@ pub(crate) fn pair_difference(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::random_bytes;
     use rand::prelude::*;
 
     const ALPHA: f64 = 1e-4;
-
-    fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
-        let mut dst = vec![0u8; n];
-        SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
-        dst
-    }
 
     #[test]
     fn test_sparse_probability() {

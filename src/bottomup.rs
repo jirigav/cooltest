@@ -1,10 +1,9 @@
 use indicatif::ProgressBar;
-use itertools::Itertools;
 use rayon::prelude::*;
 use std::cmp::Ordering;
 
 use crate::bitslice::{and_into, and_popcount, popcount, transform_data, Data};
-use crate::common::{bits_block_eval, new_progress_bar, statusln, z_score, Res, MAX_K};
+use crate::common::{bits_block_eval, new_progress_bar, statusln, Res, MAX_K};
 use crate::split::Blocks;
 use serde::{Deserialize, Serialize};
 
@@ -20,30 +19,17 @@ pub(crate) struct Histogram {
 
 impl Histogram {
     pub(crate) fn from_bins(bits: Vec<usize>, bins: &[usize], block_size: usize) -> Histogram {
-        let mut indices = (0..bins.len()).collect_vec();
+        debug_assert_eq!(bins.len(), 1 << bits.len());
+        let mut indices: Vec<usize> = (0..bins.len()).collect();
         indices.sort_by(|a, b| bins[*b].cmp(&bins[*a]));
-
-        let mut max_z = 0.0;
-
-        let mut best_i = 1;
-        let prob = 2.0_f64.powf(-(bits.len() as f64));
-        let total: usize = bins.iter().sum();
-        let mut count = 0;
-
-        for i in 1..bins.len() {
-            count += bins[indices[i - 1]];
-            let z = z_score(total, count, prob * (i as f64)).abs();
-            if z > max_z {
-                max_z = z;
-                best_i = i;
-            }
-        }
-        debug_assert!(best_i >= 1 && best_i < bins.len().max(2));
+        let sorted: Vec<u64> = indices.iter().map(|&i| bins[i] as u64).collect();
+        let scorer = Scorer::new(bits.len(), bins.iter().sum());
+        let (best_division, z_score) = scorer.best_division(&sorted);
         Histogram {
             bits,
             sorted_indices: indices,
-            best_division: best_i,
-            z_score: max_z,
+            best_division,
+            z_score,
             block_size,
         }
     }
@@ -332,8 +318,8 @@ fn count_group(data: &Data, counts: &mut Counts, group: (usize, usize), pb: &Pro
     }
 }
 
-/// Computes `Histogram::from_bins`' score without allocating: the same arithmetic in the same
-/// order, so scores, and therefore the chosen distinguisher, are identical.
+/// Scores bin counts. The search ranks candidates with it and `Histogram::from_bins` builds the
+/// result with it, so the reported distinguisher is the one the search ranked first.
 struct Scorer {
     expected: Vec<f64>,
     sd: Vec<f64>,
@@ -356,16 +342,22 @@ impl Scorer {
     /// Sorts `bins` in decreasing order and returns the best |z| over all divisions.
     fn score(&self, bins: &mut [u64]) -> f64 {
         bins.sort_unstable_by(|a, b| b.cmp(a));
-        let mut max_z = 0.0;
-        let mut count = 0u64;
-        for i in 1..bins.len() {
-            count += bins[i - 1];
+        self.best_division(bins).1
+    }
+
+    /// For counts sorted in decreasing order: the number of leading bins whose total deviates
+    /// most from its expectation, and that deviation's |z|.
+    fn best_division(&self, sorted: &[u64]) -> (usize, f64) {
+        let (mut best, mut max_z, mut count) = (1, 0.0, 0u64);
+        for i in 1..sorted.len() {
+            count += sorted[i - 1];
             let z = (((count as f64) - self.expected[i]) / self.sd[i]).abs();
             if z > max_z {
                 max_z = z;
+                best = i;
             }
         }
-        max_z
+        (best, max_z)
     }
 }
 
@@ -553,13 +545,8 @@ pub(crate) fn bottomup(blocks: Blocks, k: usize, threads: usize) -> Res<Histogra
 mod tests {
     use super::*;
     use crate::bitslice::transform_tiled;
-    use rand::prelude::*;
-    
-    fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
-        let mut dst = vec![0u8; n];
-        SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
-        dst
-    }
+    use crate::tests::random_bytes;
+    use itertools::Itertools;
 
     #[test]
     fn test_binomials() {

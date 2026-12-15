@@ -2,8 +2,8 @@
 
 use crate::common::new_progress_bar;
 use crate::split::Blocks;
+use multiversion::multiversion;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Bytes of bit-sliced data in one tile: every bit's slice of a tile is meant to stay in L2 cache
 /// while all bit subsets are counted on it.
@@ -137,7 +137,6 @@ pub(crate) fn transform_tiled(blocks: Blocks, tile_words: usize) -> Data {
     let starts = blocks.every(tile_words * 64);
 
     let pb = new_progress_bar(n_tiles as u64, "Transforming data");
-    let done = AtomicU64::new(0);
     words
         .par_chunks_mut(block_size * tile_words)
         .enumerate()
@@ -161,7 +160,7 @@ pub(crate) fn transform_tiled(blocks: Blocks, tile_words: usize) -> Data {
                 };
                 transform_group(group, block_bytes, count, tile, tile_words, wi);
             }
-            pb.set_position(done.fetch_add(1, Ordering::Relaxed) + 1);
+            pb.inc(1);
         });
     pb.finish_and_clear();
 
@@ -176,22 +175,26 @@ pub(crate) fn transform_tiled(blocks: Blocks, tile_words: usize) -> Data {
 
 // Popcount kernels. Release binaries target baseline x86-64, which has no POPCNT instruction, so
 // each kernel is also compiled for AVX2 and for POPCNT and the best one is picked at run time.
+// Other architectures get the baseline version only.
 
-#[inline(always)]
-fn popcount_body(a: &[u64]) -> u64 {
+/// Number of set bits in `a`.
+#[multiversion(targets("x86_64+avx2+popcnt", "x86_64+popcnt"))]
+pub(crate) fn popcount(a: &[u64]) -> u64 {
     a.iter().map(|x| x.count_ones() as u64).sum()
 }
 
-#[inline(always)]
-fn and_popcount_body(a: &[u64], b: &[u64]) -> u64 {
+/// Number of set bits in `a & b`.
+#[multiversion(targets("x86_64+avx2+popcnt", "x86_64+popcnt"))]
+pub(crate) fn and_popcount(a: &[u64], b: &[u64]) -> u64 {
     a.iter()
         .zip(b)
         .map(|(x, y)| (x & y).count_ones() as u64)
         .sum()
 }
 
-#[inline(always)]
-fn and_into_body(a: &[u64], b: &[u64], out: &mut [u64]) -> u64 {
+/// Stores `a & b` into `out` and returns its number of set bits.
+#[multiversion(targets("x86_64+avx2+popcnt", "x86_64+popcnt"))]
+pub(crate) fn and_into(a: &[u64], b: &[u64], out: &mut [u64]) -> u64 {
     let mut ones = 0;
     for ((o, x), y) in out.iter_mut().zip(a).zip(b) {
         *o = x & y;
@@ -200,79 +203,12 @@ fn and_into_body(a: &[u64], b: &[u64], out: &mut [u64]) -> u64 {
     ones
 }
 
-#[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy, PartialEq)]
-enum Level {
-    Avx2,
-    Popcnt,
-    Baseline,
-}
-
-#[cfg(target_arch = "x86_64")]
-fn level() -> Level {
-    static LEVEL: std::sync::OnceLock<Level> = std::sync::OnceLock::new();
-    *LEVEL.get_or_init(|| {
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("popcnt") {
-            Level::Avx2
-        } else if is_x86_feature_detected!("popcnt") {
-            Level::Popcnt
-        } else {
-            Level::Baseline
-        }
-    })
-}
-
-macro_rules! dispatched {
-    ($(#[$doc:meta])* $name:ident = $body:ident($($arg:ident: $ty:ty),*) -> $ret:ty) => {
-        $(#[$doc])*
-        pub(crate) fn $name($($arg: $ty),*) -> $ret {
-            #[cfg(target_arch = "x86_64")]
-            {
-                #[target_feature(enable = "avx2,popcnt")]
-                unsafe fn avx2($($arg: $ty),*) -> $ret {
-                    $body($($arg),*)
-                }
-                #[target_feature(enable = "popcnt")]
-                unsafe fn popcnt($($arg: $ty),*) -> $ret {
-                    $body($($arg),*)
-                }
-                // SAFETY: each variant is called only when `level` detected its CPU features.
-                match level() {
-                    Level::Avx2 => return unsafe { avx2($($arg),*) },
-                    Level::Popcnt => return unsafe { popcnt($($arg),*) },
-                    Level::Baseline => {}
-                }
-            }
-            $body($($arg),*)
-        }
-    };
-}
-
-dispatched!(
-    /// Number of set bits in `a`.
-    popcount = popcount_body(a: &[u64]) -> u64
-);
-dispatched!(
-    /// Number of set bits in `a & b`.
-    and_popcount = and_popcount_body(a: &[u64], b: &[u64]) -> u64
-);
-dispatched!(
-    /// Stores `a & b` into `out` and returns its number of set bits.
-    and_into = and_into_body(a: &[u64], b: &[u64], out: &mut [u64]) -> u64
-);
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::bit_value_in_block;
     use crate::split::{split_blocks, Split};
-    use rand::prelude::*;
-
-    fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
-        let mut dst = vec![0u8; n];
-        SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
-        dst
-    }
+    use crate::tests::random_bytes;
 
     #[test]
     fn test_transform_data() {

@@ -68,7 +68,7 @@ fn run_evaluate(args: &mut Args, dis_path: &str) -> Res<bool> {
     args.k = hist.bits.len();
 
     let data = load_data(&args.data_source)?;
-    let (testing_data, _) = whole_blocks(&data, hist.block_size, false)?;
+    let testing_data = whole_blocks(&data, hist.block_size)?;
     let testing = Blocks::all(testing_data, hist.block_size);
     warn_if_underpowered(testing.len(), args.alpha, hist.bits.len(), 0.0);
     if args.split != Split::Default {

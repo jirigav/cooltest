@@ -169,15 +169,9 @@ pub(crate) fn collision_test(data: &[u8], width: usize) -> Res<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::prelude::*;
+    use crate::tests::random_bytes;
 
     const ALPHA: f64 = 1e-4;
-
-    fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
-        let mut dst = vec![0u8; n];
-        SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
-        dst
-    }
 
     #[test]
     fn test_counts_collisions() {

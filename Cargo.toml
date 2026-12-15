@@ -12,17 +12,17 @@ categories = ["cryptography", "security"]
 [dependencies]
 rayon = "1.7"
 clap = { version = "4.3", features = ["derive"] }
-itertools="0.11"
 pyo3 = { version = "0.19", optional = true, features = ["auto-initialize"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 binomtest = "0.1"
 statrs = "0.16"
+multiversion = "0.9"
 indicatif = "0.17"
 rand = "0.10.5"
 
 [dev-dependencies]
-float-cmp = "0.9.0"
+itertools = "0.11"
 
 [features]
 scipy = ["pyo3"]

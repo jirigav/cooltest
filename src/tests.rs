@@ -20,13 +20,14 @@ fn search_and_evaluate(
     k: usize,
     threads: usize,
 ) -> (Histogram, f64) {
-    let (training, testing) = whole_blocks(raw, block_size, true).unwrap();
-    let hist = bottomup(Blocks::all(training, block_size), k, threads).unwrap();
-    let p_value = evaluate_histogram(&hist, Blocks::all(testing, block_size), 0.0).p_value;
+    let halves = split_blocks(raw, block_size, Split::Contiguous, 0).unwrap();
+    let hist = bottomup(halves.search(), k, threads).unwrap();
+    let p_value = evaluate_histogram(&hist, halves.test(), 0.0).p_value;
     (hist, p_value)
 }
 
-fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
+/// `n` reproducible pseudo-random bytes, for the unit tests of every module.
+pub(crate) fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
     let mut dst = vec![0u8; n];
     SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
     dst
@@ -110,7 +111,7 @@ fn test_json_round_trip() {
     assert_eq!(loaded.block_size, hist.block_size);
 
     let fresh = random_bytes(DATA_LEN, 56);
-    let (data, _) = whole_blocks(&fresh, loaded.block_size, false).unwrap();
+    let data = whole_blocks(&fresh, loaded.block_size).unwrap();
     let data = Blocks::all(data, loaded.block_size);
     assert_eq!(
         evaluate_histogram(&loaded, data, 0.0).p_value,
@@ -124,8 +125,8 @@ fn test_degenerate_inputs_are_errors_not_panics() {
     let raw = random_bytes(1024, 3);
 
     // Fewer than two blocks: nothing to split into training and testing halves.
-    assert!(whole_blocks(&raw[..16], 256, true).is_err());
-    assert!(whole_blocks(&[], 8, true).is_err());
+    assert!(split_blocks(&raw[..16], 256, Split::Contiguous, 0).is_err());
+    assert!(split_blocks(&[], 8, Split::Contiguous, 0).is_err());
 
     // More selected bits than the block has.
     assert!(bottomup(Blocks::all(&raw, 8), 9, 1).is_err());

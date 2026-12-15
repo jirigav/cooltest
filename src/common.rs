@@ -194,9 +194,8 @@ pub(crate) fn load_data(path: &str) -> Res<Vec<u8>> {
     Ok(data)
 }
 
-/// Truncates `raw` to a whole number of blocks.
-/// If training is set to true, the data is split into training and testing halves, otherwise the whole data is used for testing.
-pub(crate) fn whole_blocks(raw: &[u8], block_size: usize, training: bool) -> Res<(&[u8], &[u8])> {
+/// Truncates `raw` to a whole number of blocks; `split_blocks` divides them.
+pub(crate) fn whole_blocks(raw: &[u8], block_size: usize) -> Res<&[u8]> {
     let block_bytes = block_size / 8;
     let n_blocks = raw.len() / block_bytes;
     if n_blocks < 2 {
@@ -210,14 +209,7 @@ pub(crate) fn whole_blocks(raw: &[u8], block_size: usize, training: bool) -> Res
         statusln!("Data are not aligned with block size, dropping last block!");
     }
     statusln!("Block size {block_size}, {n_blocks} blocks.");
-    if training {
-        Ok((
-            &raw[..(n_blocks / 2) * block_bytes],
-            &raw[(n_blocks / 2) * block_bytes..n_blocks * block_bytes],
-        ))
-    } else {
-        Ok((&raw[..n_blocks * block_bytes], &[]))
-    }
+    Ok(&raw[..n_blocks * block_bytes])
 }
 
 /// Smallest number of testing blocks that could ever produce a p-value below `alpha`.
@@ -370,25 +362,16 @@ mod tests {
     }
 
     #[test]
-    fn test_split_data() {
+    fn test_whole_blocks() {
         let raw: Vec<u8> = (0..100).collect();
-
-        // 100 bytes, 2-byte blocks => 50 blocks, split 25/25.
-        let (train, test) = whole_blocks(&raw, 16, true).unwrap();
-        assert_eq!(train, &raw[..50]);
-        assert_eq!(test, &raw[50..]);
-
-        // Odd block count: the extra block goes to the testing half.
-        let (train, test) = whole_blocks(&raw[..30], 32, true).unwrap();
-        assert_eq!(train.len() + 4, test.len());
+        assert_eq!(whole_blocks(&raw, 16).unwrap(), &raw[..]);
 
         // Trailing partial block is dropped rather than silently mis-parsed.
-        let (train, test) = whole_blocks(&raw[..99], 16, true).unwrap();
-        assert_eq!(train.len() + test.len(), 98);
+        assert_eq!(whole_blocks(&raw[..99], 16).unwrap(), &raw[..98]);
 
         // Fewer than two blocks is an error, not a panic.
-        assert!(whole_blocks(&raw[..15], 128, true).is_err());
-        assert!(whole_blocks(&[], 8, true).is_err());
+        assert!(whole_blocks(&raw[..15], 128).is_err());
+        assert!(whole_blocks(&[], 8).is_err());
     }
 
     #[test]

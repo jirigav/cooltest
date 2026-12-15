@@ -1,5 +1,7 @@
 use crate::{
-    bottomup::Histogram, common::{Args, Res, p_value, status, statusln, z_score}, split::{Blocks, Split, bonferroni},
+    bottomup::Histogram,
+    common::{p_value, status, statusln, z_score, Args, Res},
+    split::{bonferroni, Blocks, Split},
 };
 use serde_json::json;
 use std::fs::File;
