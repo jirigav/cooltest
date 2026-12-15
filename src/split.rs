@@ -1,6 +1,6 @@
 //! How the blocks are divided between the distinguisher search and its evaluation.
 
-use crate::common::{status, whole_blocks, Res};
+use crate::common::{statusln, whole_blocks, Res};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use rand::prelude::*;
@@ -351,7 +351,7 @@ pub(crate) fn split_blocks(
             } else {
                 format!("Random split (seed {seed})")
             };
-            status!(
+            statusln!(
                 "{what}: {searched} blocks for the search, {} for the test.",
                 n_blocks - searched
             );

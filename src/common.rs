@@ -24,16 +24,25 @@ pub(crate) fn is_quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 
-/// Prints progress and status information to stderr, so that stdout carries only results.
+/// Prints progress and status information to stdout
 /// Suppressed entirely by `--quiet`.
 macro_rules! status {
     ($($arg:tt)*) => {
         if !$crate::common::is_quiet() {
-            eprintln!($($arg)*);
+            print!($($arg)*);
         }
     };
 }
 pub(crate) use status;
+
+macro_rules! statusln {
+    ($($arg:tt)*) => {
+        if !$crate::common::is_quiet() {
+            println!($($arg)*);
+        }
+    };
+}
+pub(crate) use statusln;
 
 #[derive(Parser, Debug, Serialize, Deserialize, Clone)]
 #[command(version)]
@@ -72,13 +81,9 @@ pub(crate) struct Args {
     #[arg(short, long)]
     pub(crate) json: Option<String>,
 
-    /// Suppress progress bars and status messages; print only the results.
+    /// Suppress all status messages.
     #[arg(short, long, default_value_t = false)]
     pub(crate) quiet: bool,
-
-    /// Exit with status 1 when the randomness hypothesis is rejected.
-    #[arg(long, default_value_t = false)]
-    pub(crate) exit_code: bool,
 
     #[clap(subcommand)]
     pub subcommand: Option<SubCommand>,
@@ -171,9 +176,9 @@ pub(crate) fn bit_value_in_block(bit: usize, block: &[u8]) -> bool {
 }
 
 pub(crate) fn load_data(path: &str) -> Res<Vec<u8>> {
-    status!("Loading data from {path}...");
+    statusln!("Loading data from {path}...");
     let data = fs::read(path).map_err(|e| format!("failed to read '{path}': {e}"))?;
-    status!("Data loaded, {} bytes.", data.len());
+    statusln!("Data loaded, {} bytes.", data.len());
     Ok(data)
 }
 
@@ -190,9 +195,9 @@ pub(crate) fn whole_blocks(raw: &[u8], block_size: usize, training: bool) -> Res
         .into());
     }
     if !raw.len().is_multiple_of(block_bytes) {
-        status!("Data are not aligned with block size, dropping last block!");
+        statusln!("Data are not aligned with block size, dropping last block!");
     }
-    status!("Block size {block_size}, {n_blocks} blocks.");
+    statusln!("Block size {block_size}, {n_blocks} blocks.");
     if training {
         Ok((
             &raw[..(n_blocks / 2) * block_bytes],
@@ -216,7 +221,7 @@ pub(crate) fn min_blocks_for_alpha(alpha: f64, k: usize, ln_factor: f64) -> usiz
 pub(crate) fn warn_if_underpowered(testing_blocks: usize, alpha: f64, k: usize, ln_factor: f64) {
     let needed = min_blocks_for_alpha(alpha, k, ln_factor);
     if testing_blocks < needed {
-        status!(
+        statusln!(
             "WARNING: only {testing_blocks} testing blocks. At alpha = {alpha:.0e} the randomness \
              hypothesis cannot be rejected with fewer than {needed} blocks, no matter what the \
              data look like."

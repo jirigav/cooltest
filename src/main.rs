@@ -13,7 +13,7 @@ use autotest::autotest;
 use bottomup::Histogram;
 use clap::Parser;
 use common::{
-    load_data, set_quiet, status, validate_args, warn_if_underpowered, whole_blocks, Res,
+    load_data, set_quiet, statusln, validate_args, warn_if_underpowered, whole_blocks, Res,
     SubCommand,
 };
 use results::{describe_count, results};
@@ -27,7 +27,7 @@ fn run_bottomup(args: &Args) -> Res<bool> {
     let data = load_data(&args.data_source)?;
     let split = args.split.resolve(args.k);
     if args.split == Split::Default && split != Split::None {
-        status!(
+        statusln!(
             "--split default uses {} for k > {DEFAULT_NO_SPLIT_MAX_K}.",
             split.name()
         );
@@ -40,7 +40,7 @@ fn run_bottomup(args: &Args) -> Res<bool> {
         } else {
             String::new()
         };
-        status!(
+        statusln!(
             "No split{why}: the search and the test use all blocks; the p-value is corrected for \
              {} candidate functions.",
             describe_count(ln_corr)
@@ -50,7 +50,7 @@ fn run_bottomup(args: &Args) -> Res<bool> {
 
     let start = Instant::now();
     let hist = bottomup(halves.search(), args.k, args.threads)?;
-    status!("Search for distinguisher finished in {:?}", start.elapsed());
+    statusln!("Search for distinguisher finished in {:?}", start.elapsed());
 
     results(&hist, halves.test(), args, Some(split), ln_corr)
 }
@@ -70,9 +70,9 @@ fn run_evaluate(args: &mut Args, dis_path: &str) -> Res<bool> {
     let testing = Blocks::all(testing_data, hist.block_size);
     warn_if_underpowered(testing.len(), args.alpha, hist.bits.len(), 0.0);
     if args.split != Split::Default {
-        status!("--split is ignored by evaluate.");
+        statusln!("--split is ignored by evaluate.");
     }
-    status!(
+    statusln!(
         "The whole input file is used for evaluation. The p-value is only valid if this file is \
          disjoint from the data the distinguisher was trained on."
     );
@@ -83,14 +83,14 @@ fn run_evaluate(args: &mut Args, dis_path: &str) -> Res<bool> {
 fn run(mut args: Args) -> Res<bool> {
     validate_args(&args)?;
 
-    status!("\n{args:?}\n");
+    statusln!("\n{args:?}\n");
 
     if args.seed != 0 && args.split != Split::Random {
-        status!("--seed only affects --split random.");
+        statusln!("--seed only affects --split random.");
     }
 
     if args.block > 600 {
-        status!(
+        statusln!(
             "With block size {}, the computation can take long time, consider using smaller block size.",
             args.block
         );
@@ -106,11 +106,10 @@ fn run(mut args: Args) -> Res<bool> {
 fn main() {
     let args = Args::parse();
     set_quiet(args.quiet);
-    let exit_code = args.exit_code;
 
     match run(args) {
         Ok(rejected) => {
-            if rejected && exit_code {
+            if rejected {
                 std::process::exit(1);
             }
         }

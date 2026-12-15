@@ -1,5 +1,5 @@
 use crate::{
-    bottomup::Histogram, common::{Args, Res, p_value, status, z_score}, split::{Blocks, Split, bonferroni},
+    bottomup::Histogram, common::{Args, Res, p_value, status, statusln, z_score}, split::{Blocks, Split, bonferroni},
 };
 use serde_json::json;
 use std::fs::File;
@@ -88,10 +88,10 @@ pub(crate) fn results(
 
 fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
     let bins = &eval.bins;
-    status!("{}", "-".repeat(80));
-    status!("RESULTS:\n");
+    statusln!("{}", "-".repeat(80));
+    statusln!("RESULTS:\n");
 
-    status!("Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):\n");
+    statusln!("Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):\n");
     // Calculate prefix width: "x{N} " per bit + "| [" + 1 digit per bit + "] | "
     let bits_prefix = hist
         .bits
@@ -106,14 +106,14 @@ fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
     let avg_len = (avg as usize) * bar_width / max;
 
     for (i, ind) in hist.sorted_indices.iter().enumerate() {
-        print!("{bits_prefix}| [");
+        status!("{bits_prefix}| [");
 
         let mut j = *ind;
         for _ in 0..hist.bits.len() {
-            print!("{}", j % 2);
+            status!("{}", j % 2);
             j /= 2;
         }
-        print!("] | ");
+        status!("] | ");
 
         let bar_len = bins[*ind] * bar_width / max;
         let above_avg = bins[*ind] as f64 > avg;
@@ -125,20 +125,20 @@ fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
         let base: String = "∎".repeat(split);
         let red: String = "∎".repeat(bar_len - split);
         if above_avg && i < hist.best_division {
-            status!("{base}\x1b[31m{red}\x1b[0m");
+            statusln!("{base}\x1b[31m{red}\x1b[0m");
         } else {
-            status!("{base}{red}");
+            statusln!("{base}{red}");
         }
 
         if i + 1 == hist.best_division {
-            status!("{}", "—".repeat(80));
+            statusln!("{}", "—".repeat(80));
         }
     }
 
-    status!("\nZ-score: {}", eval.z_score);
-    status!("P-value: {:.0e}", eval.p_value);
+    statusln!("\nZ-score: {}", eval.z_score);
+    statusln!("P-value: {:.0e}", eval.p_value);
     if eval.ln_correction > 0.0 {
-        status!(
+        statusln!(
             "(Bonferroni-corrected for {} functions of {}, since the distinguisher was chosen on \
              the same data; uncorrected p-value {:.0e})",
             describe_count(eval.ln_correction),
@@ -150,13 +150,13 @@ fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
         );
     }
     if eval.p_value >= alpha {
-        status!(
+        statusln!(
             "As the p-value >= alpha {alpha:.0e}, the randomness hypothesis cannot be rejected."
         );
-        status!("= CoolTest could not find statistically significant non-randomness.");
+        statusln!("= CoolTest could not find statistically significant non-randomness.");
     } else {
-        status!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
-        status!("= Data is not random.");
+        statusln!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
+        statusln!("= Data is not random.");
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::bottomup::{bottomup, Histogram};
-use crate::common::{load_data, status, warn_if_underpowered, Args, Res};
+use crate::common::{load_data, statusln, warn_if_underpowered, Args, Res};
 use crate::results::{describe_count, evaluate_histogram, results};
 use crate::split::{ln_correction, split_blocks, Halves, Split, DEFAULT_NO_SPLIT_MAX_K};
 use std::time::Instant;
@@ -48,14 +48,14 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
     // the first rejection only makes the correction more conservative, never less.
     let corrected_alpha = args.alpha / (num_tests as f64);
 
-    status!("Autotest chooses k per configuration; -k is ignored.");
+    statusln!("Autotest chooses k per configuration; -k is ignored.");
     if args.split == Split::Default {
-        status!(
+        statusln!(
             "--split default uses none for k <= {DEFAULT_NO_SPLIT_MAX_K} and golden for larger k."
         );
     }
     if num_tests > 1 {
-        status!(
+        statusln!(
             "Running {} configurations, significance level adjusted from {:.0e} to {:.0e}",
             num_tests,
             args.alpha,
@@ -71,13 +71,13 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
         let split = args.split.resolve(*k);
         let ln_corr = ln_correction(split, *block_size, *k);
         if split == Split::None {
-            status!(
+            statusln!(
                 "\nTesting block size {block_size}; k = {k} (no split, p-value corrected for {} \
                  functions) ...",
                 describe_count(ln_corr)
             );
         } else {
-            status!(
+            statusln!(
                 "\nTesting block size {block_size}; k = {k} ({} split) ...",
                 split.name()
             );
@@ -86,7 +86,7 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
         let halves = match split_blocks(&raw, *block_size, split, args.seed) {
             Ok(halves) => halves,
             Err(e) => {
-                status!("Skipping block size {block_size}: {e}");
+                statusln!("Skipping block size {block_size}: {e}");
                 continue;
             }
         };
@@ -102,21 +102,21 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
         }
 
         if p_val < corrected_alpha {
-            status!(
+            statusln!(
                 "Early stopping: p-value {:.0e} < corrected alpha {:.0e}",
                 p_val,
                 corrected_alpha
             );
             break;
         }
-        status!(
+        statusln!(
             "p-value: {:.0e} >= corrected alpha {:.0e} (not significant)",
             p_val,
             corrected_alpha
         );
     }
 
-    status!(
+    statusln!(
         "Finished in {:?} ({tested} configurations tested)",
         start.elapsed()
     );

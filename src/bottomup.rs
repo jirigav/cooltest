@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use std::cmp::Ordering;
 
 use crate::bitslice::{and_into, and_popcount, popcount, transform_data, Data};
-use crate::common::{bits_block_eval, new_progress_bar, status, z_score, Res, MAX_K};
+use crate::common::{bits_block_eval, new_progress_bar, statusln, z_score, Res, MAX_K};
 use crate::split::Blocks;
 use serde::{Deserialize, Serialize};
 
@@ -537,7 +537,7 @@ pub(crate) fn bottomup(blocks: Blocks, k: usize, threads: usize) -> Res<Histogra
         .build()?;
     let res = pool.install(|| {
         let transformed = transform_data(blocks);
-        status!("Searching for distinguisher...");
+        statusln!("Searching for distinguisher...");
         search(&transformed, k)
     })?;
 
@@ -545,7 +545,7 @@ pub(crate) fn bottomup(blocks: Blocks, k: usize, threads: usize) -> Res<Histogra
         format!("no distinguisher found: there are no {k}-bit subsets of a {block_size}-bit block")
     })?;
 
-    status!("Distinguisher: {res:?}");
+    statusln!("Distinguisher: {res:?}");
     Ok(res)
 }
 
