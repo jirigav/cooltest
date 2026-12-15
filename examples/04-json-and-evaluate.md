@@ -5,10 +5,10 @@
 a JSON file. The distinguisher it contains can then be applied to fresh data
 with the `evaluate` subcommand, without searching again.
 
-This matters for a genuinely independent verdict. A normal run trains on the
-first half of the file and tests on the second, but if you tune `-b` and `-k`
-against the same file until something rejects, the reported p-value no longer
-accounts for all the configurations you tried. Freezing the distinguisher and
+This matters for a genuinely independent verdict. A normal run either tests on
+blocks the search never saw or corrects its p-value for the search, but if you
+tune `-b` and `-k` against the same file until something rejects, the reported
+p-value no longer accounts for all the configurations you tried. Freezing the distinguisher and
 evaluating it on data it has never seen gives a p-value you can quote.
 
 ```
@@ -35,7 +35,7 @@ $ jq .dis out/result.json > out/dis.json
   "best_division": 2,
   "bits": [0, 3],
   "block_size": 128,
-  "sorted_indices": [3, 2, 1, 0]
+  "sorted_indices": [2, 3, 1, 0]
 }
 ```
 

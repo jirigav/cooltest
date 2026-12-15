@@ -1,6 +1,5 @@
 use crate::{
-    bottomup::Histogram,
-    common::{p_value, z_score, Args, Res},
+    bottomup::Histogram, common::{Args, Res, p_value, status, z_score}, split::{Blocks, Split, bonferroni},
 };
 use serde_json::json;
 use std::fs::File;
@@ -13,43 +12,71 @@ pub(crate) struct Evaluation {
     /// Full histogram over all `2^k` bin values.
     pub(crate) bins: Vec<usize>,
     pub(crate) z_score: f64,
+    /// The test's p-value: Bonferroni-corrected when the distinguisher was chosen on the same blocks.
     pub(crate) p_value: f64,
+    /// p-value of the chosen distinguisher alone.
+    pub(crate) p_value_uncorrected: f64,
+    /// Natural log of the Bonferroni factor; 0 for a test on held-out blocks.
+    pub(crate) ln_correction: f64,
 }
 
-/// Evaluates `hist` on `testing_data` under the null hypothesis of uniform blocks.
+/// Evaluates `hist` on the blocks `testing` under the null hypothesis of uniform blocks.
 ///
 /// The distinguisher selects `best_division` of the `2^k` equiprobable bins, so a random block
 /// lands in the selected set with probability `best_division / 2^k`, and the number of blocks that
-/// do is exactly binomial under the null.
-pub(crate) fn evaluate_histogram(hist: &Histogram, testing_data: &[u8]) -> Evaluation {
-    let (count, bins) = hist.evaluate(testing_data);
-    let samples = testing_data.len() / (hist.block_size / 8);
+/// do is exactly binomial under the null. When `testing` is also what the distinguisher was
+/// chosen on, `ln_correction` is the log of the number of functions the search chose from, and the
+/// p-value is multiplied by that number.
+pub(crate) fn evaluate_histogram(
+    hist: &Histogram,
+    testing: Blocks,
+    ln_correction: f64,
+) -> Evaluation {
+    let (count, bins) = hist.evaluate(testing);
+    let samples = testing.len();
     let prob = 2.0_f64.powf(-(hist.bits.len() as f64)) * (hist.best_division as f64);
+    let p_value_uncorrected = p_value(samples, count, prob);
 
     Evaluation {
         count,
         bins,
         z_score: z_score(samples, count, prob),
-        p_value: p_value(samples, count, prob),
+        p_value: bonferroni(p_value_uncorrected, ln_correction),
+        p_value_uncorrected,
+        ln_correction,
     }
 }
 
-/// Reports the outcome and returns whether the randomness hypothesis was rejected.
-pub(crate) fn results(hist: &Histogram, testing_data: &[u8], args: &Args) -> Res<bool> {
-    let eval = evaluate_histogram(hist, testing_data);
+/// Reports the outcome and returns whether the randomness hypothesis was rejected. `split` is the
+/// split the search actually used, `None` for `evaluate`.
+pub(crate) fn results(
+    hist: &Histogram,
+    testing: Blocks,
+    args: &Args,
+    split: Option<Split>,
+    ln_correction: f64,
+) -> Res<bool> {
+    let eval = evaluate_histogram(hist, testing, ln_correction);
     print_results(&eval, args.alpha, hist);
 
     if let Some(path) = &args.json {
-        let output = json!({
+        let mut output = json!({
             "args": args,
             "dis": hist,
             "result": if eval.p_value >= args.alpha {"random"} else {"non-random"},
             "p-value": eval.p_value,
             "z-score": eval.z_score,
-            "blocks": testing_data.len() / (hist.block_size / 8),
+            "blocks": testing.len(),
             "positive": eval.count,
             "histogram": eval.bins,
         });
+        if let Some(split) = split {
+            output["split"] = json!(split);
+        }
+        if ln_correction > 0.0 {
+            output["p-value-uncorrected"] = json!(eval.p_value_uncorrected);
+            output["bonferroni-factor-log10"] = json!(ln_correction / std::f64::consts::LN_10);
+        }
 
         let mut file = File::create(path).map_err(|e| format!("failed to create '{path}': {e}"))?;
         file.write_all(serde_json::to_string_pretty(&output)?.as_bytes())
@@ -61,10 +88,10 @@ pub(crate) fn results(hist: &Histogram, testing_data: &[u8], args: &Args) -> Res
 
 fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
     let bins = &eval.bins;
-    println!("{}", "-".repeat(80));
-    println!("RESULTS:\n");
+    status!("{}", "-".repeat(80));
+    status!("RESULTS:\n");
 
-    println!("Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):\n");
+    status!("Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):\n");
     // Calculate prefix width: "x{N} " per bit + "| [" + 1 digit per bit + "] | "
     let bits_prefix = hist
         .bits
@@ -98,25 +125,47 @@ fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
         let base: String = "∎".repeat(split);
         let red: String = "∎".repeat(bar_len - split);
         if above_avg && i < hist.best_division {
-            println!("{base}\x1b[31m{red}\x1b[0m");
+            status!("{base}\x1b[31m{red}\x1b[0m");
         } else {
-            println!("{base}{red}");
+            status!("{base}{red}");
         }
 
         if i + 1 == hist.best_division {
-            println!("{}", "—".repeat(80));
+            status!("{}", "—".repeat(80));
         }
     }
 
-    println!("\nZ-score: {}", eval.z_score);
-    println!("P-value: {:.0e}", eval.p_value);
+    status!("\nZ-score: {}", eval.z_score);
+    status!("P-value: {:.0e}", eval.p_value);
+    if eval.ln_correction > 0.0 {
+        status!(
+            "(Bonferroni-corrected for {} functions of {}, since the distinguisher was chosen on \
+             the same data; uncorrected p-value {:.0e})",
+            describe_count(eval.ln_correction),
+            match hist.bits.len() {
+                1 => "1 bit".to_string(),
+                k => format!("up to {k} bits"),
+            },
+            eval.p_value_uncorrected
+        );
+    }
     if eval.p_value >= alpha {
-        println!(
+        status!(
             "As the p-value >= alpha {alpha:.0e}, the randomness hypothesis cannot be rejected."
         );
-        println!("= CoolTest could not find statistically significant non-randomness.");
+        status!("= CoolTest could not find statistically significant non-randomness.");
     } else {
-        println!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
-        println!("= Data is not random.");
+        status!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
+        status!("= Data is not random.");
+    }
+}
+
+/// `e^ln_count`, written out in full when it fits, else as a power of ten.
+pub(crate) fn describe_count(ln_count: f64) -> String {
+    let log10 = ln_count / std::f64::consts::LN_10;
+    if log10 < 15.0 {
+        format!("{:.0}", ln_count.exp())
+    } else {
+        format!("10^{log10:.1}")
     }
 }

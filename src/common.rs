@@ -1,3 +1,4 @@
+use crate::split::Split;
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::{Deserialize, Serialize};
@@ -46,16 +47,26 @@ pub(crate) struct Args {
     pub(crate) block: usize,
 
     /// Number of bits in histograms in brute-force search.
-    #[arg(short, long, default_value_t = 2, value_parser = parse_k)]
+    #[arg(short, long, default_value_t = 3, value_parser = parse_k)]
     pub(crate) k: usize,
 
     /// Significance level
     #[arg(short, long, default_value_t = 0.0001, value_parser = parse_alpha)]
     pub(crate) alpha: f64,
 
-    /// Number of threads for multi-thread run. 0 uses an optimized single-thread algorithm (recommended for small inputs). 1 uses the multi-thread code with a single thread. Values ≥2 run in parallel.
-    #[arg(short, long, default_value_t = 0)]
+    /// Number of threads to run on. The result does not depend on the number of threads.
+    #[arg(short, long, default_value_t = 1, value_parser = parse_threads)]
     pub(crate) threads: usize,
+
+    /// How the blocks are divided between the distinguisher search and its test.
+    #[arg(short, long, value_enum, default_value_t = Split::Default)]
+    #[serde(default)]
+    pub(crate) split: Split,
+
+    /// Seed of `--split random`. The same seed always divides the same input the same way.
+    #[arg(long, default_value_t = 0)]
+    #[serde(default)]
+    pub(crate) seed: u64,
 
     /// Path where json output should be stored. If no path provided, json output is not stored.
     #[arg(short, long)]
@@ -115,6 +126,14 @@ fn parse_k(s: &str) -> Result<usize, String> {
     Ok(k)
 }
 
+fn parse_threads(s: &str) -> Result<usize, String> {
+    let threads: usize = s.parse().map_err(|e| format!("{e}"))?;
+    if threads == 0 {
+        return Err("the number of threads must be at least 1".to_string());
+    }
+    Ok(threads)
+}
+
 fn parse_alpha(s: &str) -> Result<f64, String> {
     let alpha: f64 = s.parse().map_err(|e| format!("{e}"))?;
     if !(alpha > 0.0 && alpha < 1.0) {
@@ -149,32 +168,6 @@ pub(crate) fn bits_block_eval(bits: &[usize], block: &[u8]) -> usize {
 pub(crate) fn bit_value_in_block(bit: usize, block: &[u8]) -> bool {
     let (byte_index, offset) = (bit / 8, 7 - (bit % 8));
     ((block[byte_index] >> offset) & 1) == 1
-}
-
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct Data {
-    /// `data[bit][word]` holds the value of `bit` for 128 consecutive blocks, one per bit of the
-    /// `u128`.
-    pub(crate) data: Vec<Vec<u128>>,
-    /// Marks the valid bits of the final word, which is only partially filled unless the block
-    /// count is a multiple of 128.
-    pub(crate) mask: u128,
-    pub(crate) num_of_blocks: usize,
-}
-
-pub(crate) fn multi_eval(bits: &[usize], data: &Data) -> usize {
-    let mut result = vec![u128::MAX; data.data[0].len()];
-
-    for b in bits.iter() {
-        for (r, d) in result.iter_mut().zip(&data.data[*b]) {
-            *r &= d;
-        }
-    }
-
-    result
-        .iter()
-        .map(|x| x.count_ones() as usize)
-        .sum::<usize>()
 }
 
 pub(crate) fn load_data(path: &str) -> Res<Vec<u8>> {
@@ -213,14 +206,15 @@ pub(crate) fn whole_blocks(raw: &[u8], block_size: usize, training: bool) -> Res
 /// Smallest number of testing blocks that could ever produce a p-value below `alpha`.
 ///
 /// The most extreme outcome puts every block in the selected bin set, giving a p-value of `p^n`
-/// where `p >= 1/2` is unknown before the search. Using the most favourable `p = 1/2` yields a
-/// lower bound on the required sample size.
-pub(crate) fn min_blocks_for_alpha(alpha: f64) -> usize {
-    (1.0 / alpha).log2().ceil() as usize
+/// (times `e^ln_factor` when the p-value is Bonferroni-corrected), where `p >= 2^-k` is the
+/// probability of the selected bins, unknown before the search. Using the most favourable
+/// `p = 2^-k` yields a lower bound on the required sample size.
+pub(crate) fn min_blocks_for_alpha(alpha: f64, k: usize, ln_factor: f64) -> usize {
+    (((1.0 / alpha).ln() + ln_factor) / (k as f64 * std::f64::consts::LN_2)).ceil() as usize
 }
 
-pub(crate) fn warn_if_underpowered(testing_blocks: usize, alpha: f64) {
-    let needed = min_blocks_for_alpha(alpha);
+pub(crate) fn warn_if_underpowered(testing_blocks: usize, alpha: f64, k: usize, ln_factor: f64) {
+    let needed = min_blocks_for_alpha(alpha, k, ln_factor);
     if testing_blocks < needed {
         status!(
             "WARNING: only {testing_blocks} testing blocks. At alpha = {alpha:.0e} the randomness \
@@ -244,53 +238,6 @@ pub(crate) fn new_progress_bar(total: u64, prefix: &str) -> ProgressBar {
     );
     pb.set_prefix(prefix.to_string());
     pb
-}
-
-/// Number of iterations between progress-bar updates.
-pub(crate) const PROGRESS_STEP: u64 = 4096;
-
-/// Transforms blocks into a bit-sliced layout: `data[i]` holds bit `i` of 128 consecutive blocks
-/// packed into each `u128`, so a candidate can be evaluated on 128 blocks per instruction.
-pub(crate) fn transform_data(data: &[u8], block_size: usize) -> Data {
-    let block_bytes = block_size / 8;
-    let n_blocks = data.len() / block_bytes;
-    let n_words = n_blocks.div_ceil(128);
-
-    let mut sliced = vec![vec![0_u128; n_words]; block_size];
-
-    let pb = new_progress_bar(n_words as u64, "Transforming data");
-    for (word, group) in data.chunks(block_bytes * 128).enumerate() {
-        for (e, block) in group.chunks_exact(block_bytes).enumerate() {
-            let block_bit = 1_u128 << e;
-            for (byte_index, &byte) in block.iter().enumerate() {
-                if byte == 0 {
-                    continue;
-                }
-                let base = byte_index * 8;
-                for offset in 0..8 {
-                    if (byte >> (7 - offset)) & 1 == 1 {
-                        sliced[base + offset][word] |= block_bit;
-                    }
-                }
-            }
-        }
-        if (word as u64).is_multiple_of(PROGRESS_STEP) {
-            pb.set_position(word as u64);
-        }
-    }
-    pb.finish_and_clear();
-
-    let mask = if n_blocks.is_multiple_of(128) {
-        u128::MAX
-    } else {
-        (1_u128 << (n_blocks % 128)) - 1
-    };
-
-    Data {
-        data: sliced,
-        mask,
-        num_of_blocks: n_blocks,
-    }
 }
 
 pub(crate) fn z_score(sample_size: usize, positive: usize, p: f64) -> f64 {
@@ -324,25 +271,6 @@ pub(crate) fn p_value(sample_size: usize, positive: usize, probability: f64) -> 
         Alternative::Greater,
     )
     .unwrap()
-}
-
-/// Deterministic pseudorandom bytes for tests. splitmix64 passes the standard batteries, so data
-/// drawn from it should not be rejected; using a fixed generator keeps the statistical tests
-/// reproducible without an rng dependency.
-#[cfg(test)]
-pub(crate) fn splitmix64_bytes(len: usize, seed: u64) -> Vec<u8> {
-    let mut state = seed;
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        out.extend_from_slice(&z.to_le_bytes());
-    }
-    out.truncate(len);
-    out
 }
 
 #[cfg(test)]
@@ -425,64 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_data() {
-        assert_eq!(
-            transform_data(&[0, 0, 0, 1, 1, 0], 16),
-            Data {
-                data: vec![
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![4],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![0],
-                    vec![2]
-                ],
-                mask: 7,
-                num_of_blocks: 3
-            }
-        )
-    }
-
-    /// The bit-sliced layout must agree with the direct per-block bit reads used at evaluation
-    /// time, for block counts on both sides of the 128-block word boundary.
-    #[test]
-    fn test_transform_data_matches_direct_reads() {
-        for block_size in [8, 16, 64] {
-            let block_bytes = block_size / 8;
-            for n_blocks in [1, 2, 127, 128, 129, 300] {
-                let raw: Vec<u8> = (0..n_blocks * block_bytes)
-                    .map(|i| (i as u64).wrapping_mul(0x9e3779b97f4a7c15) as u8)
-                    .collect();
-                let sliced = transform_data(&raw, block_size);
-
-                assert_eq!(sliced.num_of_blocks, n_blocks);
-                for (e, block) in raw.chunks_exact(block_size / 8).enumerate() {
-                    for bit in 0..block_size {
-                        let from_slice = (sliced.data[bit][e / 128] >> (e % 128)) & 1 == 1;
-                        assert_eq!(from_slice, bit_value_in_block(bit, block));
-                    }
-                }
-
-                // No bit may be set past the block count in the final word.
-                for bit in 0..block_size {
-                    let last = sliced.data[bit].last().unwrap();
-                    assert_eq!(last & !sliced.mask, 0);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn test_split_data() {
         let raw: Vec<u8> = (0..100).collect();
 
@@ -515,11 +385,19 @@ mod tests {
         assert!(parse_alpha("0").is_err());
         assert!(parse_alpha("1").is_err());
         assert!(parse_alpha("0.0001").is_ok());
+        assert!(parse_threads("0").is_err());
+        assert!(parse_threads("1").is_ok());
+        assert!(parse_threads("24").is_ok());
     }
 
     #[test]
     fn test_min_blocks_for_alpha() {
-        assert_eq!(min_blocks_for_alpha(0.5), 1);
-        assert_eq!(min_blocks_for_alpha(0.0001), 14);
+        assert_eq!(min_blocks_for_alpha(0.5, 1, 0.0), 1);
+        assert_eq!(min_blocks_for_alpha(0.0001, 1, 0.0), 14);
+        // A single bin of a 2-bit histogram has probability 1/4: 7 blocks suffice.
+        assert_eq!(min_blocks_for_alpha(0.0001, 2, 0.0), 7);
+        assert!(p_value(7, 7, 0.25) < 0.0001);
+        // Without a split, the Bonferroni factor raises the bar: 81536 functions at b=128, k=2.
+        assert_eq!(min_blocks_for_alpha(0.0001, 2, 81536f64.ln()), 15);
     }
 }

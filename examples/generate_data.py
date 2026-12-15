@@ -62,11 +62,34 @@ def counter(size, block_bytes=16):
     return bytes(out[:size])
 
 
+def drift(size, block_bytes=16, extra=0.1, seed=4):
+    """Random blocks whose dependency changes halfway through the file.
+
+    In the first half, bit 0 of a block copies bit 3 a little more often than chance; in the
+    second half, bit 0 is instead set a little more often than chance. This is what data look like
+    when a counter feeds a weak function and a high counter bit flips partway through: whatever
+    is learned on the first half of the file does not hold on the second.
+    """
+    rng = random.Random(seed)
+    data = bytearray(rng.randbytes(size))
+    n_blocks = size // block_bytes
+    for i in range(n_blocks):
+        if rng.random() < extra:
+            first = i * block_bytes
+            if i < n_blocks // 2:
+                bit3 = (data[first] >> 4) & 1
+                data[first] = (data[first] & 0x7F) | (bit3 << 7)
+            else:
+                data[first] |= 0x80
+    return bytes(data)
+
+
 GENERATORS = {
     "good.bin": (good, "Mersenne Twister -- expected to pass"),
     "biased.bin": (biased, "one bit per block skewed to p=0.55 -- expected to fail"),
     "lcg.bin": (lcg, "weak LCG, low bits -- expected to fail"),
     "counter.bin": (counter, "incrementing counter -- expected to fail badly"),
+    "drift.bin": (drift, "dependency changes halfway through -- missed by --split contiguous"),
 }
 
 

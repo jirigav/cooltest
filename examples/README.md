@@ -25,6 +25,7 @@ python generate_data.py
 | 4 | [Save the result as JSON and re-use the distinguisher](04-json-and-evaluate.md) | `-j` and the `evaluate` subcommand, for a verdict on data the search never saw |
 | 5 | [Use the exit code in a script](05-exit-code.md) | `--exit-code` and `-q` for automated checks |
 | 6 | [Larger blocks, multiple threads](06-threads.md) | `-t`, and how the search cost scales with block size and `k` |
+| 7 | [Choose how the data are split](07-split-modes.md) | The five `--split` modes, and a pattern that contiguous halves miss |
 
 ## Files in this folder
 

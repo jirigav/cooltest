@@ -1,13 +1,11 @@
 use indicatif::ProgressBar;
 use itertools::Itertools;
-use rayon::iter::*;
+use rayon::prelude::*;
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use crate::common::{
-    bits_block_eval, multi_eval, new_progress_bar, status, transform_data, z_score, Data, Res,
-    MAX_K, PROGRESS_STEP,
-};
+use crate::bitslice::{and_into, and_popcount, popcount, transform_data, Data};
+use crate::common::{bits_block_eval, new_progress_bar, status, z_score, Res, MAX_K};
+use crate::split::Blocks;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -100,9 +98,11 @@ impl Histogram {
         Ok(())
     }
 
-    pub(crate) fn evaluate(&self, data: &[u8]) -> (usize, Vec<usize>) {
+    /// Counts how many of `blocks` fall in the selected bins, and in every bin.
+    pub(crate) fn evaluate(&self, blocks: Blocks) -> (usize, Vec<usize>) {
+        debug_assert_eq!(blocks.block_size(), self.block_size);
         let mut bins = vec![0; 1_usize << self.bits.len()];
-        for block in data.chunks_exact(self.block_size / 8) {
+        for block in blocks.iter() {
             bins[bits_block_eval(&self.bits, block)] += 1;
         }
         let count = self.sorted_indices[..self.best_division]
@@ -126,8 +126,8 @@ impl std::fmt::Debug for Histogram {
 
 /// Ranking key for candidate distinguishers. NaN (reachable only for an empty sample) sorts below
 /// every real score instead of winning, as it would under `total_cmp`.
-fn score(hist: &Histogram) -> f64 {
-    let z = hist.z_score.abs();
+fn score(z: f64) -> f64 {
+    let z = z.abs();
     if z.is_nan() {
         f64::NEG_INFINITY
     } else {
@@ -135,16 +135,24 @@ fn score(hist: &Histogram) -> f64 {
     }
 }
 
-/// True when `a` should beat `b`. Ties break on `bits` lexicographically rather than on arrival
-/// order, so the parallel search is reproducible and agrees with the sequential one.
-fn better(a: &Histogram, b: &Histogram) -> bool {
-    match score(a).total_cmp(&score(b)) {
+/// True when the candidate scoring `za` on `bits_a` should beat the one scoring `zb` on `bits_b`.
+/// Ties break on the bits lexicographically rather than on arrival order, so the parallel search
+/// is reproducible and independent of the number of threads.
+fn outranks(za: f64, bits_a: &[usize], zb: f64, bits_b: &[usize]) -> bool {
+    match score(za).total_cmp(&score(zb)) {
         Ordering::Greater => true,
         Ordering::Less => false,
-        Ordering::Equal => a.bits < b.bits,
+        Ordering::Equal => bits_a < bits_b,
     }
 }
 
+/// True when `a` should beat `b`.
+#[cfg(test)]
+fn better(a: &Histogram, b: &Histogram) -> bool {
+    outranks(a.z_score, &a.bits, b.z_score, &b.bits)
+}
+
+#[cfg(test)]
 fn keep_best(a: Histogram, b: Histogram) -> Histogram {
     if better(&b, &a) {
         b
@@ -153,234 +161,385 @@ fn keep_best(a: Histogram, b: Histogram) -> Histogram {
     }
 }
 
-fn first_zero_bit(k: usize) -> usize {
-    (!k).trailing_zeros() as usize
-}
+// The search.
+//
+// For every bit subset `T` of size at most `k`, count the blocks in which all bits of `T` are set
+// (its AND-count). One AND and one popcount handle 64 blocks, and subsets are built from their
+// largest bit downwards, so each subset's AND is computed once and reused for every extension of
+// it by a smaller bit. Every candidate's full histogram of `2^k`
+// bins then follows from the AND-counts of its subsets by inclusion-exclusion, without touching
+// the data again.
+//
+// Subsets are numbered by colex rank within each size, r(T) = sum_t C(a_t, t + 1) over the bits
+// a_0 < a_1 < ... of T. The subsets whose largest bit is `m` then occupy the contiguous ranks
+// C(m, j)..C(m + 1, j), which lets one task per largest bit write its own slice of the counts.
 
-/// Binomial coefficient
-fn choose(n: usize, r: usize) -> usize {
-    if r > n {
-        return 0;
-    }
-    let mut acc: usize = 1;
-    for val in 1..=r {
-        acc = match acc.checked_mul(n - val + 1) {
-            Some(v) => v / val,
-            None => return usize::MAX,
-        };
-    }
-    acc
-}
+/// Widest-layer AND-counts kept in memory at once (256 MiB). Searches with more `k`-subsets than
+/// this run in several passes over the data, one per group of largest bits.
+const TOP_LAYER_BUDGET: usize = 1 << 25;
 
-/// Rank of `bits` in the lexicographic ordering of `block_size choose bits.len()` combinations,
-/// matching the order `itertools::combinations` yields them in. This is what lets a layer address
-/// the previous layer's histograms by index rather than by search.
-fn compute_index(bits: &[usize], block_size: usize) -> usize {
-    let mut result = 0;
-    let mut j = 0;
-    let mut i = 0;
+/// Refuse searches whose narrower layers alone would need more counters than this (8 GiB).
+const MAX_LOWER_COUNTS: usize = 1 << 30;
 
-    while i < block_size && j < bits.len() {
-        if i < bits[j] {
-            result += choose(block_size - i - 1, bits.len() - j - 1)
-        } else {
-            j += 1;
+/// `binom[a][t] = C(a, t)` for `a <= n`, `t <= k`, saturating instead of overflowing.
+fn binomials(n: usize, k: usize) -> Vec<Vec<usize>> {
+    let mut b = vec![vec![0usize; k + 1]; n + 1];
+    b[0][0] = 1;
+    for a in 1..=n {
+        b[a][0] = 1;
+        for t in 1..=k {
+            b[a][t] = b[a - 1][t - 1].saturating_add(b[a - 1][t]);
         }
-        i += 1;
     }
-    result
+    b
 }
 
-fn compute_bins(
-    bits: &[usize],
-    data: &Data,
-    d: usize,
-    hists: &[Vec<usize>],
-    bins: &mut [usize],
-    block_size: usize,
+/// AND-counts of bit subsets, by colex rank.
+struct Counts {
+    k: usize,
+    total: u64,
+    binom: Vec<Vec<usize>>,
+    /// `lower[j - 1]` holds every subset of size `j < k`.
+    lower: Vec<Vec<u64>>,
+    /// The `k`-subsets whose largest bit is in the current group; `top_start` is the colex rank
+    /// of the first of them.
+    top: Vec<u64>,
+    top_start: usize,
+}
+
+/// Splits the largest bits `0..n` into consecutive groups whose `k`-subsets fit `budget`.
+fn groups(binom: &[Vec<usize>], n: usize, k: usize, budget: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut lo, mut size) = (0, 0usize);
+    for (m, row) in binom.iter().enumerate().take(n) {
+        let here = row[k - 1];
+        if size > 0 && size.saturating_add(here) > budget {
+            out.push((lo, m));
+            (lo, size) = (m, 0);
+        }
+        size = size.saturating_add(here);
+    }
+    out.push((lo, n));
+    out
+}
+
+/// Each largest bit's share of the counts: `share[j - 1]` holds the size-`j` subsets whose largest
+/// bit is that bit, indexed by the colex rank of the subset without it.
+fn shares<'a>(
+    lower: &'a mut [Vec<u64>],
+    top: &'a mut [u64],
+    binom: &[Vec<usize>],
+    k: usize,
+    (lo, hi): (usize, usize),
+) -> Vec<Vec<&'a mut [u64]>> {
+    let mut out: Vec<Vec<&mut [u64]>> = (lo..hi).map(|_| Vec::with_capacity(k)).collect();
+    for (j, layer) in (1..k).zip(lower.iter_mut()) {
+        let mut rest = &mut layer[binom[lo][j]..binom[hi][j]];
+        for (m, share) in (lo..hi).zip(out.iter_mut()) {
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(binom[m][j - 1]);
+            share.push(head);
+            rest = tail;
+        }
+    }
+    let mut rest = top;
+    for (m, share) in (lo..hi).zip(out.iter_mut()) {
+        let (head, tail) = std::mem::take(&mut rest).split_at_mut(binom[m][k - 1]);
+        share.push(head);
+        rest = tail;
+    }
+    out
+}
+
+struct Tile<'a> {
+    data: &'a Data,
+    index: usize,
+    k: usize,
+    binom: &'a [Vec<usize>],
+}
+
+/// Adds this tile's AND-counts of every subset whose largest bit is `m` to `share`.
+fn count_with_max(tile: &Tile, m: usize, share: &mut [&mut [u64]], scratch: &mut [Vec<u64>]) {
+    let column = tile.data.column(tile.index, m);
+    share[0][0] += popcount(column);
+    if tile.k > 1 {
+        let mut path = [0usize; MAX_K];
+        path[0] = m;
+        extend_down(tile, share, scratch, column, &mut path, 1);
+    }
+}
+
+/// Counts every extension of the subset `path[..depth]` (listed in decreasing order) by smaller
+/// bits. `prefix` is the AND of the subset's columns.
+fn extend_down(
+    tile: &Tile,
+    share: &mut [&mut [u64]],
+    scratch: &mut [Vec<u64>],
+    prefix: &[u64],
+    path: &mut [usize; MAX_K],
+    depth: usize,
 ) {
-    let ones = multi_eval(bits, data);
-
-    let value = 2_usize.pow(d as u32) - 1;
-
-    bins[value] = ones;
-
-    let mut bits_without: Vec<Vec<usize>> = Vec::with_capacity(d);
-    for ind in 0..d {
-        let mut b = bits.to_owned();
-        b.remove(ind);
-        bits_without.push(b);
+    let low = path[depth - 1];
+    // Adding a bit q below every bit of the subset gives the rest of the subset (all but its
+    // largest bit) the colex rank q + base.
+    let base: usize = (0..depth - 1)
+        .map(|s| tile.binom[path[depth - 1 - s]][s + 2])
+        .sum();
+    let size = depth + 1;
+    if size == tile.k {
+        for (q, count) in share[size - 1][base..base + low].iter_mut().enumerate() {
+            *count += and_popcount(prefix, tile.data.column(tile.index, q));
+        }
+        return;
     }
-
-    for k in (0..value).rev() {
-        // find first zero in bin's index k and replace if with one. i.e. obtain index with distance 1 for which the bin value is already computed
-        let mut k2 = k;
-        let ind = first_zero_bit(k);
-        k2 ^= 1 << ind; // flip bit to one
-
-        let n = (k2 & ((1 << ind) - 1)) + ((k2 >> (ind + 1)) << ind); // remove ind-th bit from the number
-
-        let prev = hists[compute_index(&bits_without[ind], block_size)][n]; // result from prev layer
-
-        bins[k] = prev - bins[k2];
+    let (buffer, rest) = scratch
+        .split_first_mut()
+        .expect("one scratch buffer per inner level");
+    let buffer = &mut buffer[..prefix.len()];
+    for q in 0..low {
+        share[size - 1][base + q] += and_into(prefix, tile.data.column(tile.index, q), buffer);
+        path[depth] = q;
+        extend_down(tile, share, rest, buffer, path, depth + 1);
     }
 }
 
-fn brute_force(data: &Data, block_size: usize, k: usize) -> Option<Histogram> {
-    status!("Searching for distinguisher...");
-    let mut hists: Vec<Vec<usize>> = Vec::new();
-    for i in 0..block_size {
-        let ones = multi_eval(&[i], data);
-        hists.push(vec![data.num_of_blocks - ones, ones])
-    }
+fn count_group(data: &Data, counts: &mut Counts, group: (usize, usize), pb: &ProgressBar) {
+    let Counts {
+        k,
+        binom,
+        lower,
+        top,
+        top_start,
+        ..
+    } = counts;
+    let k = *k;
+    *top_start = binom[group.0][k];
+    top.clear();
+    top.resize(binom[group.1][k] - binom[group.0][k], 0);
 
-    for d in 2..k {
-        let total = choose(block_size, d) as u64;
-        let pb = new_progress_bar(total, &format!("Distinguisher search (layer {d}/{k})"));
-        let mut new_hists = Vec::with_capacity(total as usize);
-
-        for (i, bits) in (0..block_size).combinations(d).enumerate() {
-            let mut bins = vec![0; 2_usize.pow(d as u32)];
-            compute_bins(&bits, data, d, &hists, &mut bins, block_size);
-
-            new_hists.push(bins);
-            if (i as u64).is_multiple_of(PROGRESS_STEP) {
-                pb.set_position(i as u64);
-            }
-        }
-        pb.finish_and_clear();
-        hists = new_hists;
-    }
-    if k > 1 {
-        let total = choose(block_size, k) as u64;
-        let pb = new_progress_bar(total, &format!("Distinguisher search (layer {k}/{k})"));
-        let mut best_hist: Option<Histogram> = None;
-        let mut bins = vec![0; 2_usize.pow(k as u32)];
-        for (i, bits) in (0..block_size).combinations(k).enumerate() {
-            compute_bins(&bits, data, k, &hists, &mut bins, block_size);
-            let hist = Histogram::from_bins(bits, &bins, block_size);
-            if best_hist.as_ref().is_none_or(|best| better(&hist, best)) {
-                best_hist = Some(hist);
-            }
-            if (i as u64).is_multiple_of(PROGRESS_STEP) {
-                pb.set_position(i as u64);
-            }
-        }
-        pb.finish_and_clear();
-        best_hist
-    } else {
-        (0..block_size)
-            .combinations(k)
-            .zip(hists)
-            .map(|(bits, bins)| Histogram::from_bins(bits, &bins, block_size))
-            .reduce(keep_best)
-    }
-}
-
-pub(crate) fn multi_eval_neg(
-    bits: &[usize],
-    data: &Data,
-    neg_data: &Data,
-    mut negs: usize,
-) -> usize {
-    let mut result = vec![u128::MAX; data.data[0].len()];
-
-    for b in bits.iter() {
-        let src = if negs.is_multiple_of(2) {
-            &neg_data.data[*b]
-        } else {
-            &data.data[*b]
+    for index in 0..data.n_tiles() {
+        let tile = Tile {
+            data,
+            index,
+            k,
+            binom,
         };
-        for (r, d) in result.iter_mut().zip(src) {
-            *r &= d;
-        }
-        negs >>= 1;
+        let mut shares = shares(lower, top, binom, k, group);
+        shares.par_iter_mut().enumerate().for_each_init(
+            || vec![vec![0u64; data.tile_words()]; k.saturating_sub(2)],
+            |scratch, (i, share)| count_with_max(&tile, group.0 + i, share, scratch),
+        );
+        pb.inc(1);
     }
-
-    result
-        .iter()
-        .map(|x| x.count_ones() as usize)
-        .sum::<usize>()
 }
 
-/// Bitwise complement of `data`, with the padding past the final block cleared so that complemented
-/// bits of nonexistent blocks are not counted.
-pub(crate) fn negate(data: &Data) -> Data {
-    let mut neg = data.clone();
-    neg.data = neg
-        .data
-        .iter()
-        .map(|x| x.iter().map(|a| a ^ u128::MAX).collect())
-        .collect();
-    neg.data.iter_mut().for_each(|x| {
-        if let Some(last) = x.last_mut() {
-            *last &= data.mask;
+/// Computes `Histogram::from_bins`' score without allocating: the same arithmetic in the same
+/// order, so scores, and therefore the chosen distinguisher, are identical.
+struct Scorer {
+    expected: Vec<f64>,
+    sd: Vec<f64>,
+}
+
+impl Scorer {
+    fn new(k: usize, total: usize) -> Scorer {
+        let prob = 2.0_f64.powf(-(k as f64));
+        let n_bins = 1usize << k;
+        let mut expected = vec![0.0; n_bins];
+        let mut sd = vec![0.0; n_bins];
+        for i in 1..n_bins {
+            let p = prob * (i as f64);
+            expected[i] = p * (total as f64);
+            sd[i] = f64::sqrt(p * (1.0 - p) * (total as f64));
+        }
+        Scorer { expected, sd }
+    }
+
+    /// Sorts `bins` in decreasing order and returns the best |z| over all divisions.
+    fn score(&self, bins: &mut [u64]) -> f64 {
+        bins.sort_unstable_by(|a, b| b.cmp(a));
+        let mut max_z = 0.0;
+        let mut count = 0u64;
+        for i in 1..bins.len() {
+            count += bins[i - 1];
+            let z = (((count as f64) - self.expected[i]) / self.sd[i]).abs();
+            if z > max_z {
+                max_z = z;
+            }
+        }
+        max_z
+    }
+}
+
+struct Candidate {
+    z: f64,
+    bits: Vec<usize>,
+    bins: Vec<u64>,
+}
+
+fn pick(a: Candidate, b: Candidate) -> Candidate {
+    if outranks(b.z, &b.bits, a.z, &a.bits) {
+        b
+    } else {
+        a
+    }
+}
+
+/// Advances `c` to the next subset of `0..limit` of the same size in lexicographic order.
+fn next_subset(c: &mut [usize], limit: usize) -> bool {
+    let r = c.len();
+    for i in (0..r).rev() {
+        if c[i] < limit - r + i {
+            c[i] += 1;
+            for j in i + 1..r {
+                c[j] = c[j - 1] + 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Calls `f(bits, bins)` for every `k`-subset whose largest bit is `m`, in lexicographic order.
+/// Bin `v` counts the blocks whose bit `bits[t]` equals bit `t` of `v`, as `bits_block_eval`.
+fn for_each_with_max(counts: &Counts, m: usize, mut f: impl FnMut(&[usize], &[u64])) {
+    let k = counts.k;
+    if m + 1 < k {
+        return;
+    }
+    let n_bins = 1usize << k;
+    let mut bits: Vec<usize> = (0..k).collect();
+    bits[k - 1] = m;
+    let mut rank = vec![0usize; n_bins];
+    let mut g = vec![0i64; n_bins];
+    let mut bins = vec![0u64; n_bins];
+    loop {
+        // AND-count of the subset of `bits` selected by each mask.
+        g[0] = counts.total as i64;
+        for mask in 1..n_bins {
+            let high = (usize::BITS - 1 - mask.leading_zeros()) as usize;
+            let size = mask.count_ones() as usize;
+            rank[mask] = rank[mask ^ (1 << high)] + counts.binom[bits[high]][size];
+            g[mask] = if size == k {
+                counts.top[rank[mask] - counts.top_start]
+            } else {
+                counts.lower[size - 1][rank[mask]]
+            } as i64;
+        }
+        // Inclusion-exclusion over supersets: afterwards `g[mask]` counts the blocks whose bits
+        // are set exactly at `mask`.
+        for t in 0..k {
+            for mask in 0..n_bins {
+                if mask & (1 << t) == 0 {
+                    g[mask] -= g[mask | (1 << t)];
+                }
+            }
+        }
+        for (b, v) in bins.iter_mut().zip(&g) {
+            *b = *v as u64;
+        }
+        f(&bits, &bins);
+        if !next_subset(&mut bits[..k - 1], m) {
+            return;
+        }
+    }
+}
+
+/// Best candidate among the `k`-subsets whose largest bit is `m`.
+fn best_with_max(counts: &Counts, m: usize, scorer: &Scorer) -> Option<Candidate> {
+    let mut best: Option<Candidate> = None;
+    let mut sorted = vec![0u64; 1 << counts.k];
+    for_each_with_max(counts, m, |bits, bins| {
+        sorted.copy_from_slice(bins);
+        let z = scorer.score(&mut sorted);
+        // Enumeration is lexicographic, so on ties the first candidate is already the winner.
+        if best.as_ref().is_none_or(|b| z > b.z) {
+            best = Some(Candidate {
+                z,
+                bits: bits.to_vec(),
+                bins: bins.to_vec(),
+            });
         }
     });
-    neg
+    best
 }
 
-fn brute_force_threads(
+/// AND-counts of every bit subset of size at most `k`, for one group of largest bits at a time.
+fn for_each_group(
     data: &Data,
-    block_size: usize,
     k: usize,
-    threads: usize,
-) -> Option<Histogram> {
-    status!("Searching for distinguisher...");
+    budget: usize,
+    mut f: impl FnMut(&Counts, (usize, usize)),
+) -> Result<(), String> {
+    let n = data.block_size();
+    let binom = binomials(n, k);
+    let lower_counts = (1..k).fold(0usize, |acc, j| acc.saturating_add(binom[n][j]));
+    if lower_counts > MAX_LOWER_COUNTS {
+        return Err(format!(
+            "k = {k} with {n}-bit blocks needs {lower_counts} subset counters, more than can be held \
+             in memory; use a smaller block size or k"
+        ));
+    }
+    let groups = groups(&binom, n, k, budget);
+    let mut counts = Counts {
+        k,
+        total: data.num_of_blocks() as u64,
+        lower: (1..k).map(|j| vec![0u64; binom[n][j]]).collect(),
+        binom,
+        top: Vec::new(),
+        top_start: 0,
+    };
+    let pb = new_progress_bar(
+        (groups.len() * data.n_tiles()) as u64,
+        "Distinguisher search",
+    );
+    for &group in &groups {
+        count_group(data, &mut counts, group, &pb);
+        f(&counts, group);
+    }
+    pb.finish_and_clear();
+    Ok(())
+}
 
+/// The best `k`-bit histogram distinguisher on `data`, or `None` when the block has fewer than `k`
+/// bits. Runs in the current rayon pool; the result does not depend on the number of threads.
+pub(crate) fn search(data: &Data, k: usize) -> Result<Option<Histogram>, String> {
+    search_with_budget(data, k, TOP_LAYER_BUDGET)
+}
+
+fn search_with_budget(data: &Data, k: usize, budget: usize) -> Result<Option<Histogram>, String> {
+    if k == 0 || k > data.block_size() {
+        return Ok(None);
+    }
+    let scorer = Scorer::new(k, data.num_of_blocks());
+    let mut best: Option<Candidate> = None;
+    for_each_group(data, k, budget, |counts, (lo, hi)| {
+        let group_best = (lo..hi)
+            .into_par_iter()
+            .filter_map(|m| best_with_max(counts, m, &scorer))
+            .reduce_with(pick);
+        best = match (best.take(), group_best) {
+            (Some(a), Some(b)) => Some(pick(a, b)),
+            (a, b) => a.or(b),
+        };
+    })?;
+    Ok(best.map(|c| {
+        let bins: Vec<usize> = c.bins.iter().map(|b| *b as usize).collect();
+        Histogram::from_bins(c.bits, &bins, data.block_size())
+    }))
+}
+
+/// Searches `blocks` for the best `k`-bit histogram distinguisher, on `threads` threads (at least
+/// one).
+pub(crate) fn bottomup(blocks: Blocks, k: usize, threads: usize) -> Res<Histogram> {
+    assert!(threads >= 1, "the number of threads must be at least 1");
+    let block_size = blocks.block_size();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
-        .build()
-        .expect("Failed to create thread pool");
-
-    let neg_data = negate(data);
-
-    let total = choose(block_size, k) as u64;
-    let pb = new_progress_bar(total, "Distinguisher search (threaded)");
-    let done = AtomicU64::new(0);
-
-    let best_hist = pool.install(|| {
-        (0..block_size)
-            .combinations(k)
-            .par_bridge()
-            .map(|bits| {
-                let mut bins = vec![0; 2_usize.pow(k as u32)];
-                for (i, bin) in bins.iter_mut().enumerate() {
-                    *bin = multi_eval_neg(&bits, data, &neg_data, i);
-                }
-                advance(&pb, &done);
-                Histogram::from_bins(bits, &bins, block_size)
-            })
-            .reduce_with(keep_best)
-    });
-    pb.finish_and_clear();
-
-    best_hist
-}
-
-/// Batches progress updates: each `ProgressBar::inc` takes a lock, which under `par_bridge` is
-/// contended by every worker on every candidate.
-fn advance(pb: &ProgressBar, done: &AtomicU64) {
-    if done
-        .fetch_add(1, AtomicOrdering::Relaxed)
-        .is_multiple_of(PROGRESS_STEP)
-    {
-        pb.inc(PROGRESS_STEP);
-    }
-}
-
-pub(crate) fn bottomup(data: &[u8], block_size: usize, k: usize, threads: usize) -> Res<Histogram> {
-    let transformed = transform_data(data, block_size);
-
-    // The two searches compute the same histograms with opposite trade-offs. The incremental one
-    // derives 2^k - 1 of every candidate's bins by subtraction from the previous layer, so it
-    // touches the data 2^k times less often, but must keep that layer in memory. The direct one
-    // stores nothing and re-scans once per bin, so it only pays off past 2^k threads.
-    let res = if threads == 0 {
-        brute_force(&transformed, block_size, k)
-    } else {
-        brute_force_threads(&transformed, block_size, k, threads)
-    };
+        .build()?;
+    let res = pool.install(|| {
+        let transformed = transform_data(blocks);
+        status!("Searching for distinguisher...");
+        search(&transformed, k)
+    })?;
 
     let res = res.ok_or_else(|| {
         format!("no distinguisher found: there are no {k}-bit subsets of a {block_size}-bit block")
@@ -393,61 +552,42 @@ pub(crate) fn bottomup(data: &[u8], block_size: usize, k: usize, threads: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{splitmix64_bytes, transform_data};
-
-    #[test]
-    fn test_choose() {
-        assert_eq!(choose(0, 0), 1);
-        assert_eq!(choose(5, 6), 0);
-        assert_eq!(choose(8, 6), 28);
-        assert_eq!(choose(1, 1), 1);
-        assert_eq!(choose(50, 33), 9847379391150);
-        assert_eq!(choose(14, 9), 2002);
+    use crate::bitslice::transform_tiled;
+    use rand::prelude::*;
+    
+    fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
+        let mut dst = vec![0u8; n];
+        SmallRng::seed_from_u64(seed).fill_bytes(&mut dst);
+        dst
     }
 
     #[test]
-    fn test_choose_saturates_instead_of_wrapping() {
-        // C(4096, 20) is far past usize::MAX; the old unchecked multiply wrapped to a small,
-        // plausible-looking number.
-        assert_eq!(choose(4096, 20), usize::MAX);
+    fn test_binomials() {
+        let b = binomials(50, 6);
+        assert_eq!(b[0][0], 1);
+        assert_eq!(b[5][6], 0);
+        assert_eq!(b[8][6], 28);
+        assert_eq!(b[14][6], 3003);
+        assert_eq!(b[50][6], 15890700);
+        // Saturates instead of wrapping.
+        assert_eq!(binomials(4096, 20)[4096][20], usize::MAX);
     }
 
     #[test]
-    fn test_first_zero_bit() {
-        assert_eq!(first_zero_bit(0b0), 0);
-        assert_eq!(first_zero_bit(0b000010), 0);
-        assert_eq!(first_zero_bit(0b1010101010), 0);
-        assert_eq!(first_zero_bit(0b101), 1);
-        assert_eq!(first_zero_bit(0b1011), 2);
-        assert_eq!(first_zero_bit(0b10111), 3);
-        assert_eq!(first_zero_bit(0b101111), 4);
-        assert_eq!(first_zero_bit(0b1011111), 5);
-        assert_eq!(first_zero_bit(0b10111111), 6);
-        assert_eq!(first_zero_bit(0b101111111), 7);
-        assert_eq!(first_zero_bit(0b1011111111), 8);
-        assert_eq!(first_zero_bit(0b10111111111), 9);
-        assert_eq!(first_zero_bit(0b101111111111), 10);
-    }
-
-    /// `compute_index` must reproduce the position at which `itertools::combinations` yields each
-    /// combination; the layered search addresses the previous layer by that index alone.
-    #[test]
-    fn test_compute_index_matches_combination_order() {
-        for block_size in [4, 8, 16, 32] {
-            for k in 1..=4.min(block_size) {
-                for (expected, bits) in (0..block_size).combinations(k).enumerate() {
-                    assert_eq!(
-                        compute_index(&bits, block_size),
-                        expected,
-                        "block_size={block_size} k={k} bits={bits:?}"
-                    );
-                }
+    fn test_next_subset_is_lexicographic() {
+        for (r, limit) in [(0, 5), (1, 5), (2, 6), (3, 7)] {
+            let mut c: Vec<usize> = (0..r).collect();
+            let mut seen = vec![c.clone()];
+            while next_subset(&mut c, limit) {
+                seen.push(c.clone());
             }
+            let expected: Vec<Vec<usize>> = (0..limit).combinations(r).collect();
+            assert_eq!(seen, expected, "r={r} limit={limit}");
         }
     }
 
-    /// Counts bins one block at a time. Deliberately naive: this is the specification that both
-    /// search algorithms must reproduce.
+    /// Counts bins one block at a time. Deliberately naive: this is the specification that the
+    /// search must reproduce.
     fn reference_bins(bits: &[usize], data: &[u8], block_size: usize) -> Vec<usize> {
         let mut bins = vec![0; 1_usize << bits.len()];
         for block in data.chunks_exact(block_size / 8) {
@@ -456,60 +596,118 @@ mod tests {
         bins
     }
 
-    /// Cross-checks the bin-subtraction recursion and the direct complement-mask evaluation against
-    /// the naive reference, over block counts on both sides of the 128-block word boundary. This
-    /// covers `compute_index`, `first_zero_bit`, and the `compute_bins` recursion at once, and pins
-    /// the two search paths to each other.
+    /// The search the tool performed before it was rewritten for speed: every k-subset in
+    /// lexicographic order, scored by `from_bins`, the first best kept.
+    fn reference_search(raw: &[u8], block_size: usize, k: usize) -> Option<Histogram> {
+        (0..block_size)
+            .combinations(k)
+            .map(|bits| {
+                let bins = reference_bins(&bits, raw, block_size);
+                Histogram::from_bins(bits, &bins, block_size)
+            })
+            .reduce(keep_best)
+    }
+
+    fn biased(len: usize, block_size: usize, seed: u64) -> Vec<u8> {
+        let mut raw = random_bytes(len, seed);
+        for block in raw.chunks_exact_mut(block_size / 8) {
+            block[0] = (block[0] & !0x10) | ((block[0] & 0x01) << 4);
+        }
+        raw
+    }
+
+    /// Every candidate's bins, recovered from AND-counts, must equal the naive count, across
+    /// 64-block word boundaries, tile boundaries (tiles of 1 and 3 words) and group boundaries.
     #[test]
     fn test_bins_match_reference() {
-        for block_size in [8, 16, 32] {
-            let max_k = if block_size <= 16 { 4 } else { 3 };
-            for n_blocks in [1, 5, 127, 128, 129] {
-                let raw = splitmix64_bytes(n_blocks * block_size / 8, 0xC001_D00D);
-                let data = transform_data(&raw, block_size);
-                let neg_data = negate(&data);
-
-                let mut hists: Vec<Vec<usize>> = (0..block_size)
-                    .map(|i| {
-                        let ones = multi_eval(&[i], &data);
-                        vec![data.num_of_blocks - ones, ones]
-                    })
-                    .collect();
-
-                for (i, bins) in hists.iter().enumerate() {
-                    assert_eq!(
-                        *bins,
-                        reference_bins(&[i], &raw, block_size),
-                        "layer 1 mismatch: block_size={block_size} n_blocks={n_blocks} bit={i}"
-                    );
-                }
-
-                for d in 2..=max_k {
-                    let mut new_hists = Vec::new();
-                    for bits in (0..block_size).combinations(d) {
-                        let expected = reference_bins(&bits, &raw, block_size);
-
-                        let mut bins = vec![0; 1_usize << d];
-                        compute_bins(&bits, &data, d, &hists, &mut bins, block_size);
-                        assert_eq!(
-                            bins, expected,
-                            "compute_bins: block_size={block_size} n_blocks={n_blocks} bits={bits:?}"
-                        );
-
-                        let direct: Vec<usize> = (0..1_usize << d)
-                            .map(|i| multi_eval_neg(&bits, &data, &neg_data, i))
-                            .collect();
-                        assert_eq!(
-                            direct, expected,
-                            "multi_eval_neg: block_size={block_size} n_blocks={n_blocks} bits={bits:?}"
-                        );
-
-                        new_hists.push(bins);
+        for block_size in [8, 16, 24] {
+            for k in 1..=4 {
+                for n_blocks in [1, 5, 63, 64, 65, 200] {
+                    for (tile_words, budget) in [(1, 1), (3, 7), (1024, TOP_LAYER_BUDGET)] {
+                        let raw = random_bytes(n_blocks * block_size / 8, 0xC001_D00D);
+                        let data = transform_tiled(Blocks::all(&raw, block_size), tile_words);
+                        let mut seen = 0;
+                        for_each_group(&data, k, budget, |counts, (lo, hi)| {
+                            for m in lo..hi {
+                                for_each_with_max(counts, m, |bits, bins| {
+                                    let expected = reference_bins(bits, &raw, block_size);
+                                    let got: Vec<usize> = bins.iter().map(|b| *b as usize).collect();
+                                    assert_eq!(
+                                        got, expected,
+                                        "b={block_size} k={k} n={n_blocks} tile={tile_words} bits={bits:?}"
+                                    );
+                                    seen += 1;
+                                });
+                            }
+                        })
+                        .unwrap();
+                        assert_eq!(seen, (0..block_size).combinations(k).count());
                     }
-                    hists = new_hists;
                 }
             }
         }
+    }
+
+    /// The fast search must choose exactly the distinguisher the original search chose, including
+    /// on ties and on constant data, for every tile width, group budget and thread count.
+    #[test]
+    fn test_search_matches_reference() {
+        for block_size in [8, 16, 32] {
+            for k in 1..=4 {
+                if block_size == 32 && k == 4 {
+                    continue;
+                }
+                for (i, raw) in [
+                    random_bytes(700 * block_size / 8, 1),
+                    random_bytes(3000 * block_size / 8, 2),
+                    biased(3000 * block_size / 8, block_size, 3),
+                    vec![0u8; 100 * block_size / 8],
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let expected = reference_search(raw, block_size, k).unwrap();
+                    for (tile_words, budget, threads) in [
+                        (2, 5, 1),
+                        (5, 3, 4),
+                        (1024, TOP_LAYER_BUDGET, 1),
+                        (1024, TOP_LAYER_BUDGET, 3),
+                    ] {
+                        let pool = rayon::ThreadPoolBuilder::new()
+                            .num_threads(threads)
+                            .build()
+                            .unwrap();
+                        let got = pool
+                            .install(|| {
+                                search_with_budget(
+                                    &transform_tiled(Blocks::all(raw, block_size), tile_words),
+                                    k,
+                                    budget,
+                                )
+                            })
+                            .unwrap()
+                            .unwrap();
+                        let what = format!("b={block_size} k={k} input={i} tile={tile_words} budget={budget} threads={threads}");
+                        assert_eq!(got.bits, expected.bits, "{what}");
+                        assert_eq!(got.sorted_indices, expected.sorted_indices, "{what}");
+                        assert_eq!(got.best_division, expected.best_division, "{what}");
+                        assert_eq!(got.z_score, expected.z_score, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_groups_cover_every_bit_once() {
+        let binom = binomials(40, 3);
+        for budget in [1, 10, 100, 1000, usize::MAX] {
+            let gs = groups(&binom, 40, 3, budget);
+            assert_eq!(gs[0].0, 0);
+            assert_eq!(gs.last().unwrap().1, 40);
+            assert!(gs.windows(2).all(|w| w[0].1 == w[1].0 && w[0].0 < w[0].1));
+        }
+        assert_eq!(groups(&binom, 40, 3, usize::MAX).len(), 1);
     }
 
     #[test]
@@ -575,36 +773,12 @@ mod tests {
         assert!(h.validate().is_err());
     }
 
-    /// Both searches must return the same distinguisher, including on ties.
-    #[test]
-    fn test_search_paths_agree() {
-        for block_size in [8, 16, 32] {
-            for k in 1..=3.min(block_size) {
-                for seed in [1_u64, 42, 12345] {
-                    let raw = splitmix64_bytes(200 * block_size / 8, seed);
-                    let data = transform_data(&raw, block_size);
-
-                    let sequential = brute_force(&data, block_size, k).unwrap();
-                    let parallel = brute_force_threads(&data, block_size, k, 4).unwrap();
-
-                    assert_eq!(
-                        sequential.bits, parallel.bits,
-                        "block_size={block_size} k={k} seed={seed}"
-                    );
-                    assert_eq!(sequential.best_division, parallel.best_division);
-                    assert_eq!(sequential.sorted_indices, parallel.sorted_indices);
-                    assert_eq!(sequential.z_score, parallel.z_score);
-                }
-            }
-        }
-    }
-
     #[test]
     fn test_no_candidates_returns_none() {
-        let raw = splitmix64_bytes(64, 7);
-        let data = transform_data(&raw, 8);
-        assert!(brute_force(&data, 8, 9).is_none());
-        assert!(brute_force_threads(&data, 8, 9, 2).is_none());
-        assert!(bottomup(&raw, 8, 9, 0).is_err());
+        let raw = random_bytes(64, 7);
+        let data = transform_tiled(Blocks::all(&raw, 8), 1024);
+        assert!(search(&data, 9).unwrap().is_none());
+        assert!(bottomup(Blocks::all(&raw, 8), 9, 1).is_err());
+        assert!(bottomup(Blocks::all(&raw, 8), 9, 2).is_err());
     }
 }

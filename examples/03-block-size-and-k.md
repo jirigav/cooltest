@@ -13,8 +13,9 @@ x0 | [0] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
 ————————————————————————————————————————————————————————————————————————————————
 x0 | [1] |
 
-Z-score: 500
+Z-score: 707.1067811865476
 P-value: 0e0
+(Bonferroni-corrected for 256 functions of 1 bit, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
 ```
 
 With `-k 1` the histogram has only two bins, and a single bit is enough here:
@@ -29,16 +30,23 @@ $ cooltest -b 64 -k 4 data/biased.bin
 ```
 
 ```
-Z-score: 34.61711957976862
-P-value: 6e-263
+Z-score: 49.464
+P-value: 0e0
+(Bonferroni-corrected for 41050580384 functions of up to 4 bits, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
 As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
 = Data is not random.
 ```
 
-Note the weaker z-score than in [Example 1](01-default-run.md) (34.6 against
-49.7). The bias was injected on a 128-bit grid, so with 64-bit blocks only every
+Note the weaker z-score than in [Example 1](01-default-run.md) (49.5 against
+70.9). The bias was injected on a 128-bit grid, so with 64-bit blocks only every
 second block carries it. Matching `-b` to the real structure of the data matters 
 more than any other setting.
+
+Widening the histogram also raises the correction for the search: with 4-bit
+histograms over 64-bit blocks, CoolTest chooses from 4.1 × 10^10 functions
+instead of the 81 536 of the default configuration. Above `k = 4` the default
+`--split` therefore stops correcting and evaluates on a held-out half of the
+data instead (see [Example 7](07-split-modes.md)).
 
 Block sizes must be a whole number of bytes; `-b` rejects anything not divisible
 by 8. Above 600 bits CoolTest warns that the search will be slow.

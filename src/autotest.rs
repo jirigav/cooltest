@@ -1,6 +1,7 @@
 use crate::bottomup::{bottomup, Histogram};
-use crate::common::{load_data, status, warn_if_underpowered, whole_blocks, Args, Res};
-use crate::results::{evaluate_histogram, results};
+use crate::common::{load_data, status, warn_if_underpowered, Args, Res};
+use crate::results::{describe_count, evaluate_histogram, results};
+use crate::split::{ln_correction, split_blocks, Halves, Split, DEFAULT_NO_SPLIT_MAX_K};
 use std::time::Instant;
 
 const GB: usize = 1000000000;
@@ -48,6 +49,11 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
     let corrected_alpha = args.alpha / (num_tests as f64);
 
     status!("Autotest chooses k per configuration; -k is ignored.");
+    if args.split == Split::Default {
+        status!(
+            "--split default uses none for k <= {DEFAULT_NO_SPLIT_MAX_K} and golden for larger k."
+        );
+    }
     if num_tests > 1 {
         status!(
             "Running {} configurations, significance level adjusted from {:.0e} to {:.0e}",
@@ -57,29 +63,42 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
         );
     }
 
-    let mut best: Option<(Histogram, &[u8])> = None;
+    let mut best: Option<(Histogram, Halves, Split, f64)> = None;
     let mut best_p_value = f64::INFINITY;
     let mut tested = 0;
 
     for (block_size, k) in &configs {
-        status!("\nTesting block size {block_size}; k = {k} ...");
+        let split = args.split.resolve(*k);
+        let ln_corr = ln_correction(split, *block_size, *k);
+        if split == Split::None {
+            status!(
+                "\nTesting block size {block_size}; k = {k} (no split, p-value corrected for {} \
+                 functions) ...",
+                describe_count(ln_corr)
+            );
+        } else {
+            status!(
+                "\nTesting block size {block_size}; k = {k} ({} split) ...",
+                split.name()
+            );
+        }
 
-        let (training_data, testing_data) = match whole_blocks(&raw, *block_size, true) {
-            Ok(split) => split,
+        let halves = match split_blocks(&raw, *block_size, split, args.seed) {
+            Ok(halves) => halves,
             Err(e) => {
                 status!("Skipping block size {block_size}: {e}");
                 continue;
             }
         };
-        warn_if_underpowered(testing_data.len() / (*block_size / 8), corrected_alpha);
+        warn_if_underpowered(halves.test().len(), corrected_alpha, *k, ln_corr);
 
-        let hist = bottomup(training_data, *block_size, *k, args.threads)?;
-        let p_val = evaluate_histogram(&hist, testing_data).p_value;
+        let hist = bottomup(halves.search(), *k, args.threads)?;
+        let p_val = evaluate_histogram(&hist, halves.test(), ln_corr).p_value;
         tested += 1;
 
         if p_val < best_p_value {
             best_p_value = p_val;
-            best = Some((hist, testing_data));
+            best = Some((hist, halves, split, ln_corr));
         }
 
         if p_val < corrected_alpha {
@@ -102,7 +121,7 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
         start.elapsed()
     );
 
-    let (hist, testing_data) = best.ok_or_else(|| {
+    let (hist, halves, split, ln_corr) = best.ok_or_else(|| {
         format!(
             "no configuration could be tested: {} bytes is too small for every block size tried \
              (smallest needs {} bytes)",
@@ -112,7 +131,7 @@ pub(crate) fn autotest(mut args: Args) -> Res<bool> {
     })?;
 
     args.alpha = corrected_alpha;
-    results(&hist, testing_data, &args)
+    results(&hist, halves.test(), &args, Some(split), ln_corr)
 }
 
 #[cfg(test)]
