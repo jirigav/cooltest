@@ -1,11 +1,13 @@
 # Example 8: Run a complementary test
 
 The histogram search looks for a Boolean function of at most `k` bits of one
-block. Some structure never fits in such a function, and the `complementary`
-subcommand runs one of three tests aimed at it:
+block. Some structure never fits in such a function, and three tests are aimed
+at it. Autotest runs all three after its histogram searches
+([Example 2](02-autotest.md)), and `cooltest complementary` runs one of them
+with the options you choose:
 
 ```
-cooltest <file> [cooltest options] complementary <test> [test options]
+cooltest complementary <test> [options] <file>
 ```
 
 | Test | Finds | Example |
@@ -14,14 +16,16 @@ cooltest <file> [cooltest options] complementary <test> [test options]
 | `linear-complexity` | a linear recurrence over GF(2), however many blocks it spans | Mersenne Twister, xorshift, LFSRs, lagged Fibonacci |
 | `collision` | too few or too many repeated values | a block cipher with a 32-bit block in counter mode |
 
-## A generator that passes CoolTest but is linear
+## A generator that passes the histogram search but is linear
 
-`data/good.bin` is the output of Python's `random`, the Mersenne Twister
-MT19937. It passes the histogram search:
+`data/mt.bin` is the output of Python's `random`, the Mersenne Twister
+MT19937. It passes the histogram search, but not autotest:
 
 ```
-$ cooltest -q data/good.bin
+$ cooltest search -q data/mt.bin
   exit 0
+$ cooltest -q data/mt.bin
+  exit 1
 ```
 
 Every output bit of MT19937 is a linear function over GF(2) of 19 937 earlier
@@ -29,7 +33,7 @@ bits, a relation far too wide for a histogram. The linear-complexity test runs
 the Berlekamp–Massey algorithm on every bit position of the block:
 
 ```
-$ cooltest data/good.bin complementary linear-complexity
+$ cooltest complementary linear-complexity data/mt.bin
 ```
 
 ```
@@ -47,43 +51,43 @@ As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
 ```
 
 Every lane has linear complexity 19 937, the degree of the MT19937 recurrence,
-where random bits would give 50 000. The other files of this folder are built
-from the same generator, so they fail this test too: `biased.bin` and
-`drift.bin` leave most of its bits untouched.
+where random bits would give 50 000. `biased.bin` and `drift.bin` are built
+from the same generator and leave most of its bits untouched, so they fail this
+test too. `good.bin` comes from SHAKE-128 and passes it.
 
 The other two tests find nothing in `data/good.bin`:
 
 ```
-$ cooltest data/good.bin -b 256 complementary pair-difference
+$ cooltest complementary pair-difference -b 256 data/good.bin
 ```
 
 ```
 250000 pairs: first against second half of each 256-bit block.
 Difference of each pair: 128 bits in 4 lanes of 32 bits.
 
-dense             p = 9.5e-1   mean weight of the difference 64.0007 of 128 bits, expected 64 (z = 0.06)
-dense, per lane   p = 1.0e0    most extreme: lane 1 (bits x32..x63), mean weight 16.0048 of 32 (z = 0.86), corrected for 4 lanes
+dense             p = 2.9e-1   mean weight of the difference 63.9880 of 128 bits, expected 64 (z = -1.06)
+dense, per lane   p = 8.0e-4   most extreme: lane 2 (bits x64..x95), mean weight 15.9790 of 32 (z = -3.72), corrected for 4 lanes
 sparse            p = 1.0e0    0 lanes of weight <= 2, expected 0.123
 sparse, per lane  p = 1.0e0    most extreme: lane 0 (bits x0..x31), 0 of weight <= 2, expected 0.031, corrected for 4 lanes
 
-P-value: 1e0 (4 x the smallest of the four (Bonferroni))
+P-value: 3e-3 (4 x the smallest of the four (Bonferroni))
 ```
 
 ```
-$ cooltest data/good.bin complementary collision
+$ cooltest complementary collision data/good.bin
 ```
 
 ```
 2000000 values of 32 bits, out of 2^32 possible.
 
-collisions  p = 5.5e-1   452 values equal to an earlier one, expected 465.6 ± 21.6 (Poisson, two-sided)
+collisions  p = 8.9e-1   469 values equal to an earlier one, expected 465.6 ± 21.6 (Poisson, two-sided)
 ```
 
 ## Options
 
-Options of CoolTest itself (`-b`, `-a`, `-t`, `-j`, `-q`) go before
-`complementary`, the test's own after its name. `-k` and `--split` do not
-apply. The exit code is the same as for the histogram search.
+Options go after the name of the test, before or after the file. `-a`, `-t`,
+`-j`, `-q` and the exit code work as for every other command; `cooltest
+complementary <test> --help` lists each test's options.
 
 - **`pair-difference`**: `-b` is the block. With `--pairing halves` (the
   default) the two halves of each block form a pair, as in SAC data, where
@@ -94,8 +98,12 @@ apply. The exit code is the same as for the histogram search.
 - **`linear-complexity`**: one lane per bit of the `-b`-bit block, and
   `--length` bits of each (default 100 000, at most the number of blocks). It
   detects a recurrence of degree up to about `--length / 2`.
-- **`collision`**: `--width` bits per value (8 to 64, default 32); `-b` is not
-  used. The input must hold fewer values than `2^width`.
+- **`collision`**: `--width` bits per value (8 to 64, default 32); it takes no
+  `-b`. The input must hold fewer values than `2^width`.
+
+Autotest runs each test with these defaults: pair-difference on the halves of
+each block size of its ladder from 16 bits up, collision on 32-bit values, and
+linear complexity with the block size `-b` of autotest.
 
 ---
 

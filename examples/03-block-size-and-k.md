@@ -1,11 +1,13 @@
 # Example 3: Choose the block size and histogram width by hand
 
 
-`-b` sets the block size in bits and should match the structure you suspect. The
-counter data repeats every 16 bytes, so 128-bit blocks line up with it exactly:
+`cooltest search` runs one histogram search with the block size and histogram
+width you choose, instead of the ladder of autotest. `-b` sets the block size in
+bits and should match the structure you suspect. The counter data repeats every
+16 bytes, so 128-bit blocks line up with it exactly:
 
 ```
-$ cooltest -b 128 -k 1 data/counter.bin
+$ cooltest search -b 128 -k 1 data/counter.bin
 ```
 
 ```
@@ -26,7 +28,7 @@ at once. It costs time — the search runs over all `block choose k` bit subsets
 so raise it only when a narrow histogram finds nothing:
 
 ```
-$ cooltest -b 64 -k 4 data/biased.bin
+$ cooltest search -b 64 -k 4 data/biased.bin
 ```
 
 ```
@@ -44,12 +46,17 @@ more than any other setting.
 
 Widening the histogram also raises the correction for the search: with 4-bit
 histograms over 64-bit blocks, CoolTest chooses from 4.1 × 10^10 functions
-instead of the 81 536 of the default configuration. Above `k = 4` the default
+instead of the 74 501 504 of the default `-b 128 -k 3`. Above `k = 4` the default
 `--split` therefore stops correcting and evaluates on a held-out half of the
 data instead (see [Example 7](07-split-modes.md)).
 
 Block sizes must be a whole number of bytes; `-b` rejects anything not divisible
 by 8. Above 600 bits CoolTest warns that the search will be slow.
+
+Tuning `-b` and `-k` by hand until something rejects is a search of its own,
+which no p-value accounts for. Choose them from what you know about the data, or
+let autotest correct for the configurations it tries
+([Example 2](02-autotest.md)).
 
 ---
 

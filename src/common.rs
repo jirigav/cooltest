@@ -1,8 +1,8 @@
-use crate::complementary::ComplementaryTest;
+use crate::complementary::ComplementaryCommand;
 use crate::split::Split;
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::error::Error;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,22 +45,74 @@ macro_rules! statusln {
 }
 pub(crate) use statusln;
 
-#[derive(Parser, Debug, Serialize, Deserialize, Clone)]
-#[command(version)]
-pub(crate) struct Args {
-    /// Path of file with input data.
-    pub(crate) data_source: String,
+/// CoolTest tests whether the data in a file look random.
+///
+/// Without a command, CoolTest runs autotest: a histogram search for each of several block sizes,
+/// then the complementary tests, with alpha divided between all of them. The commands run one
+/// test with settings of your choice. The exit code is 0 when the data pass, 1 when the
+/// randomness hypothesis is rejected and 2 on an error.
+#[derive(Parser, Debug)]
+#[command(
+    version,
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true,
+    arg_required_else_help = true
+)]
+pub(crate) struct Cli {
+    #[command(subcommand)]
+    pub(crate) command: Option<Command>,
 
-    /// Length of block of data.
-    #[arg(short, long, default_value_t = 128, value_parser = parse_block_size)]
-    // Changing the default value changes autotest
-    pub(crate) block: usize,
+    #[command(flatten)]
+    pub(crate) autotest: AutotestArgs,
+}
 
-    /// Number of bits in histograms in brute-force search.
-    #[arg(short, long, default_value_t = 3, value_parser = parse_k)]
-    pub(crate) k: usize,
+impl Cli {
+    /// The options every command takes.
+    pub(crate) fn common(&self) -> &Common {
+        match &self.command {
+            None => &self.autotest.common,
+            Some(Command::Search(args)) => &args.common,
+            Some(Command::EvaluateDistinguisher(args)) => &args.common,
+            Some(Command::Complementary(test)) => test.common(),
+        }
+    }
+}
 
-    /// Significance level
+#[derive(Subcommand, Debug)]
+pub(crate) enum Command {
+    /// Run one histogram search, with the block size and k of your choice.
+    ///
+    /// The search finds the Boolean function of at most k bits of a block whose output is the
+    /// least random, and tests it as --split says: on blocks it did not see, or on the same
+    /// blocks with the p-value corrected for the search.
+    Search(SearchArgs),
+
+    /// Evaluate one existing distinguisher, saved with -j, on new data.
+    ///
+    /// Nothing is searched: the distinguisher's block size and bits come from the JSON file, and
+    /// the whole input file is used for the evaluation. The p-value is only valid if the file is
+    /// disjoint from the data the distinguisher was found on.
+    #[command(name = "evaluate-distinguisher")]
+    EvaluateDistinguisher(EvaluateArgs),
+
+    /// Run one complementary test, with options of your choice.
+    ///
+    /// The complementary tests look for structure the histogram search cannot see. Autotest runs
+    /// each of them with its default options.
+    #[command(subcommand)]
+    Complementary(ComplementaryCommand),
+}
+
+/// Options every command takes.
+#[derive(Args, Debug, Clone, Serialize)]
+pub(crate) struct Common {
+    /// File with the data to test.
+    // An `Option` only so that the top level, where a command makes it unnecessary, can parse
+    // without it; clap still requires it wherever it is shown.
+    #[arg(required = true, value_name = "FILE")]
+    pub(crate) file: Option<String>,
+
+    /// Significance level.
     #[arg(short, long, default_value_t = 0.0001, value_parser = parse_alpha)]
     pub(crate) alpha: f64,
 
@@ -68,56 +120,95 @@ pub(crate) struct Args {
     #[arg(short, long, default_value_t = 1, value_parser = parse_threads)]
     pub(crate) threads: usize,
 
-    /// How the blocks are divided between the distinguisher search and its test.
-    #[arg(short, long, value_enum, default_value_t = Split::Default)]
-    #[serde(default)]
-    pub(crate) split: Split,
-
-    /// Seed of `--split random`. The same seed always divides the same input the same way.
-    #[arg(long, default_value_t = 0)]
-    #[serde(default)]
-    pub(crate) seed: u64,
-
-    /// Path where json output should be stored. If no path provided, json output is not stored.
-    #[arg(short, long)]
+    /// Also write the result as JSON to this file.
+    #[arg(short, long, value_name = "PATH")]
     pub(crate) json: Option<String>,
 
-    /// Suppress all status messages.
-    #[arg(short, long, default_value_t = false)]
+    /// Print nothing; only the exit code reports the result.
+    #[arg(short, long)]
     pub(crate) quiet: bool,
-
-    #[clap(subcommand)]
-    pub subcommand: Option<SubCommand>,
 }
 
-#[derive(Parser, PartialEq, Debug, Clone, Serialize, Deserialize)]
-pub(crate) enum SubCommand {
-    /// Evaluate a given distinguisher on given data and report p-value.
-    ///
-    /// The whole input file is used for evaluation. To keep the p-value valid, the file must be
-    /// disjoint from the data the distinguisher was trained on.
-    Evaluate {
-        /// Path of file with distinguisher which should be evaluated.
-        #[arg(short, long)]
-        dis_path: String,
-    },
-
-    /// Test data automatically with multiple configurations, optionally with the use of user-provided block size (-b)
-    Autotest {},
-
-    /// Run one complementary test, aimed at structure the histogram search cannot see.
-    ///
-    /// Options of cooltest itself go before `complementary`, the test's own after its name:
-    /// `cooltest data.bin -b 256 complementary pair-difference --lane 32`. -k and --split do not
-    /// apply. -a, -t, -j and -q work as for the histogram search, and the exit code is the same: 1
-    /// when the randomness hypothesis is rejected.
-    Complementary {
-        #[command(subcommand)]
-        test: ComplementaryTest,
-    },
+impl Common {
+    pub(crate) fn file(&self) -> &str {
+        self.file.as_deref().expect("clap requires FILE")
+    }
 }
 
-fn parse_block_size(s: &str) -> Result<usize, String> {
+/// How the histogram search divides the data.
+#[derive(Args, Debug, Clone, Serialize)]
+pub(crate) struct SplitArgs {
+    /// How the blocks are divided between the distinguisher search and its test.
+    #[arg(short, long, value_enum, default_value_t = Split::Default)]
+    pub(crate) split: Split,
+
+    /// Seed of --split random. The same seed always divides the same input the same way.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) seed: u64,
+}
+
+/// Options of autotest, which runs when no command is given.
+#[derive(Args, Debug, Clone, Serialize)]
+pub(crate) struct AutotestArgs {
+    /// Smallest block size in bits of the histogram searches after the byte histogram, which
+    /// continue with twice that, four times, ... up to 512; the linear-complexity test uses it
+    /// too. Set it to the output size of the tested function.
+    #[arg(short, long, default_value_t = 128, value_parser = parse_block_size)]
+    pub(crate) block: usize,
+
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) split: SplitArgs,
+
+    /// Run only the histogram searches, as autotest did before it included the complementary
+    /// tests.
+    #[arg(long)]
+    pub(crate) no_complementary: bool,
+
+    /// Not an option of autotest, which chooses k for each block size; accepted only to point
+    /// to `cooltest search`.
+    #[arg(short, hide = true, value_name = "K")]
+    #[serde(skip)]
+    pub(crate) k: Option<String>,
+
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) common: Common,
+}
+
+/// Options of `cooltest search`.
+#[derive(Args, Debug, Clone, Serialize)]
+pub(crate) struct SearchArgs {
+    /// Block size in bits, a multiple of 8.
+    #[arg(short, long, default_value_t = 128, value_parser = parse_block_size)]
+    pub(crate) block: usize,
+
+    /// Number of bits in the histogram.
+    #[arg(short, long, default_value_t = 3, value_parser = parse_k)]
+    pub(crate) k: usize,
+
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) split: SplitArgs,
+
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) common: Common,
+}
+
+/// Options of `cooltest evaluate-distinguisher`.
+#[derive(Args, Debug, Clone, Serialize)]
+pub(crate) struct EvaluateArgs {
+    /// JSON file with the distinguisher: the file written by -j, or only its "dis" part.
+    #[arg(short, long, alias = "dis-path", value_name = "JSON")]
+    pub(crate) distinguisher: String,
+
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) common: Common,
+}
+
+pub(crate) fn parse_block_size(s: &str) -> Result<usize, String> {
     let block: usize = s.parse().map_err(|e| format!("{e}"))?;
     if block == 0 {
         return Err("Block size must be positive".to_string());
@@ -157,18 +248,6 @@ fn parse_alpha(s: &str) -> Result<f64, String> {
         return Err("Significance level must be in the open interval (0, 1)".to_string());
     }
     Ok(alpha)
-}
-
-/// Checks the argument combinations that a per-argument parser cannot see.
-pub(crate) fn validate_args(args: &Args) -> Res<()> {
-    if args.k > args.block {
-        return Err(format!(
-            "k = {} is larger than block size {}: a block does not have that many bits",
-            args.k, args.block
-        )
-        .into());
-    }
-    Ok(())
 }
 
 pub(crate) fn bits_block_eval(bits: &[usize], block: &[u8]) -> usize {
@@ -372,6 +451,81 @@ mod tests {
         // Fewer than two blocks is an error, not a panic.
         assert!(whole_blocks(&raw[..15], 128).is_err());
         assert!(whole_blocks(&[], 8).is_err());
+    }
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("cooltest").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn test_cli() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+
+        // No command: autotest, with options before or after the file.
+        let cli = parse(&["data.bin"]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(cli.common().file(), "data.bin");
+        assert_eq!(cli.autotest.block, 128);
+        let cli = parse(&["-t", "4", "data.bin", "-b", "64", "--no-complementary"]).unwrap();
+        assert_eq!((cli.autotest.block, cli.common().threads), (64, 4));
+        assert!(cli.autotest.no_complementary);
+        // -k parses, so that autotest can point to `cooltest search`.
+        assert!(parse(&["data.bin", "-k", "4"])
+            .unwrap()
+            .autotest
+            .k
+            .is_some());
+
+        let cli = parse(&["search", "-k", "4", "data.bin", "-b", "64", "-s", "none"]).unwrap();
+        let Some(Command::Search(args)) = &cli.command else {
+            panic!("not a search: {cli:?}")
+        };
+        assert_eq!(
+            (args.k, args.block, args.common.file()),
+            (4, 64, "data.bin")
+        );
+        assert_eq!(args.split.split, Split::None);
+
+        // The old name of -d still works.
+        for flag in ["-d", "--distinguisher", "--dis-path"] {
+            let cli = parse(&["evaluate-distinguisher", flag, "d.json", "data.bin"]).unwrap();
+            let Some(Command::EvaluateDistinguisher(args)) = &cli.command else {
+                panic!("not evaluate-distinguisher: {cli:?}")
+            };
+            assert_eq!(args.distinguisher, "d.json");
+        }
+
+        let cli = parse(&[
+            "complementary",
+            "collision",
+            "data.bin",
+            "--width",
+            "16",
+            "-q",
+        ])
+        .unwrap();
+        assert!(cli.common().quiet);
+        assert!(matches!(cli.command, Some(Command::Complementary(_))));
+
+        // A file is required, a command goes before it, and every command takes only its own
+        // options.
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["search"]).is_err());
+        assert!(parse(&["data.bin", "search"]).is_err());
+        assert!(parse(&["evaluate-distinguisher", "data.bin"]).is_err());
+        assert!(parse(&[
+            "evaluate-distinguisher",
+            "-d",
+            "d.json",
+            "data.bin",
+            "-b",
+            "64"
+        ])
+        .is_err());
+        assert!(parse(&["complementary", "collision", "data.bin", "-b", "64"]).is_err());
+        assert!(parse(&["complementary", "linear-complexity", "data.bin", "-k", "2"]).is_err());
+        assert!(parse(&["search", "data.bin", "--no-complementary"]).is_err());
     }
 
     #[test]

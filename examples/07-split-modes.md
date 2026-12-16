@@ -1,7 +1,8 @@
 # Example 7: Choose how the data are split
 
-CoolTest searches one part of the data for a distinguisher and evaluates it on
-another. `--split` decides how the blocks are divided:
+A histogram search looks for a distinguisher in one part of the data and
+evaluates it on another. `--split` decides how the blocks are divided, in
+`cooltest search` and in the histogram searches of autotest:
 
 | `--split` | Searched on | Evaluated on |
 | --- | --- | --- |
@@ -18,7 +19,7 @@ chance. Data look like this when a counter feeds a weak function and a high bit
 of the counter flips partway through.
 
 ```
-$ cooltest --split contiguous data/drift.bin
+$ cooltest search --split contiguous data/drift.bin
 ```
 
 ```
@@ -39,7 +40,7 @@ on the first half), but it was evaluated on the second half, where it no longer
 holds.
 
 ```
-$ cooltest --split golden data/drift.bin
+$ cooltest search --split golden data/drift.bin
 ```
 
 ```
@@ -61,14 +62,14 @@ evaluated on the same kind of data it was found on. The split is still a
 held-out test, and it needs no seed: the same file always splits the same way.
 
 ```
-$ cooltest --split random data/drift.bin
+$ cooltest search --split random data/drift.bin
 ```
 
 ```
 Random split (seed 0): 250000 blocks for the search, 250000 for the test.
 ...
-Z-score: 28.41948965059014
-P-value: 5e-182
+Z-score: 29.523383365280704
+P-value: 2e-196
 As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
 = Data is not random.
 ```
@@ -78,43 +79,43 @@ the rest into the evaluation, as if the blocks were shuffled and the file cut in
 half. Because the halves are drawn independently of the data, no structure of
 the file can line up with them. The seed defaults to 0, so the run is
 reproducible; `--seed 1`, `--seed 2`, ... draw other halves, and give z-scores
-of 29.9, 29.6, ... here.
+of 29.0, 28.2, ... here.
 
 ```
-$ cooltest --split none data/drift.bin
+$ cooltest search --split none data/drift.bin
 ```
 
 ```
 Z-score: 41.35065284450376
 P-value: 0e0
-(Bonferroni-corrected for 81536 functions of up to 2 bits, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
+(Bonferroni-corrected for 74501504 functions of up to 3 bits, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
 As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
 = Data is not random.
 ```
 
 Without a split, the search and the evaluation both use the whole file. The
-distinguisher is the best of 81 536 candidate functions -- every Boolean
-function of at most two of the 128 bits -- so its p-value is multiplied by that
+distinguisher is the best of 74 501 504 candidate functions -- every Boolean
+function of at most three of the 128 bits -- so its p-value is multiplied by that
 number. The correction is what keeps the test honest on random data:
 
 ```
-$ cooltest --split none data/good.bin
+$ cooltest search --split none data/good.bin
 ```
 
 ```
-Z-score: 4.064449778260275
-P-value: 1e0
-(Bonferroni-corrected for 81536 functions of up to 2 bits, since the distinguisher was chosen on the same data; uncorrected p-value 2e-5)
+Z-score: 5.656688312667287
+P-value: 6e-1
+(Bonferroni-corrected for 74501504 functions of up to 3 bits, since the distinguisher was chosen on the same data; uncorrected p-value 7e-9)
 As the p-value >= alpha 1e-4, the randomness hypothesis cannot be rejected.
 = CoolTest could not find statistically significant non-randomness.
 ```
 
-The best of 81 536 functions on random data has an uncorrected p-value of 2e-5,
-which would pass for a discovery; after the correction it is 1.
+The best of 74 501 504 functions on random data has an uncorrected p-value of
+7e-9, which would pass for a discovery; after the correction it is 0.6.
 
 Without `--split`, CoolTest uses `--split default`: no split for histograms of
-up to 4 bits, as above, and the golden-ratio split for wider ones. So a plain
-`cooltest data/drift.bin` gives exactly the `--split none` result, and
+up to 4 bits, as above, and the golden-ratio split for wider ones. So
+`cooltest search data/drift.bin` gives exactly the `--split none` result, and
 `-k 5` or more would give a golden-ratio split.
 
 Which one to use:
@@ -131,8 +132,8 @@ Which one to use:
   histograms `autotest` uses at block size 8 it is about 10^77, which is why
   `default` switches to `golden` above `k = 4`.
 
-`--split` applies to `autotest` as well, per configuration; `evaluate` always
-uses the whole file.
+`--split` applies to autotest as well, per histogram search. The complementary
+tests need no split, and `evaluate-distinguisher` always uses the whole file.
 
 ---
 

@@ -298,3 +298,17 @@ fn test_no_split_p_value_is_bonferroni_corrected() {
     let expected = (raw_p * 81536.0).min(1.0);
     assert!((eval.p_value - expected).abs() <= 1e-12 * expected.max(1e-300));
 }
+
+/// `evaluate-distinguisher` reads the whole `-j` output as well as its `dis` part alone.
+#[test]
+fn test_parse_distinguisher() {
+    let dis = r#"{"bits": [0, 3], "sorted_indices": [2, 3, 1, 0], "best_division": 2, "block_size": 128}"#;
+    let output = format!(r#"{{"command": "search", "result": "random", "dis": {dis}}}"#);
+    for json in [dis, &output] {
+        let hist = crate::parse_distinguisher(json).unwrap();
+        assert_eq!(hist.bits, [0, 3]);
+        assert_eq!(hist.block_size, 128);
+    }
+    assert!(crate::parse_distinguisher(r#"{"dis": {"bits": []}}"#).is_err());
+    assert!(crate::parse_distinguisher("not json").is_err());
+}

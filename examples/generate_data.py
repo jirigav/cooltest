@@ -8,17 +8,27 @@ Usage:
 """
 
 import argparse
+import hashlib
 import os
 import random
 
 
 def good(size, seed=1):
-    """Mersenne Twister output. Passes the standard batteries, and CoolTest."""
+    """SHAKE-128 output, a cryptographic generator seeded for reproducibility. Passes CoolTest."""
+    return hashlib.shake_128(f"cooltest example {seed}".encode()).digest(size)
+
+
+def mt(size, seed=1):
+    """Mersenne Twister output (Python's `random`).
+
+    Passes the histogram search, but every output bit is a linear function of earlier bits,
+    which the linear-complexity test finds.
+    """
     return random.Random(seed).randbytes(size)
 
 
 def biased(size, block_bytes=16, bit=3, extra=0.1, seed=2):
-    """Random blocks in which one bit position is slightly skewed towards 1.
+    """Mersenne Twister blocks in which one bit position is slightly skewed towards 1.
 
     Every other bit is fair, so no single-bit frequency count over the whole
     file looks unusual -- the bias only shows up once blocks are aligned.
@@ -63,7 +73,7 @@ def counter(size, block_bytes=16):
 
 
 def drift(size, block_bytes=16, extra=0.1, seed=4):
-    """Random blocks whose dependency changes halfway through the file.
+    """Mersenne Twister blocks whose dependency changes halfway through the file.
 
     In the first half, bit 0 of a block copies bit 3 a little more often than chance; in the
     second half, bit 0 is instead set a little more often than chance. This is what data look like
@@ -85,7 +95,8 @@ def drift(size, block_bytes=16, extra=0.1, seed=4):
 
 
 GENERATORS = {
-    "good.bin": (good, "Mersenne Twister -- expected to pass"),
+    "good.bin": (good, "SHAKE-128 -- expected to pass"),
+    "mt.bin": (mt, "Mersenne Twister -- passes the histogram search, fails linear complexity"),
     "biased.bin": (biased, "one bit per block skewed to p=0.55 -- expected to fail"),
     "lcg.bin": (lcg, "weak LCG, low bits -- expected to fail"),
     "counter.bin": (counter, "incrementing counter -- expected to fail badly"),

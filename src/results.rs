@@ -1,9 +1,10 @@
 use crate::{
     bottomup::Histogram,
-    common::{p_value, status, statusln, z_score, Args, Res},
+    common::{p_value, status, statusln, z_score, Common, Res},
     split::{bonferroni, Blocks, Split},
 };
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{json, Value};
 use std::fs::File;
 use std::io::Write;
 
@@ -49,50 +50,98 @@ pub(crate) fn evaluate_histogram(
     }
 }
 
-/// Reports the outcome and returns whether the randomness hypothesis was rejected. `split` is the
-/// split the search actually used, `None` for `evaluate`.
-pub(crate) fn results(
+/// The JSON fields that describe `hist` and its evaluation on `blocks` blocks. `split` is the
+/// split the search used, `None` for a distinguisher evaluated on new data.
+pub(crate) fn histogram_json(
+    hist: &Histogram,
+    eval: &Evaluation,
+    blocks: usize,
+    split: Option<Split>,
+) -> Value {
+    let mut output = json!({
+        "dis": hist,
+        "p-value": eval.p_value,
+        "z-score": eval.z_score,
+        "blocks": blocks,
+        "positive": eval.count,
+        "histogram": eval.bins,
+    });
+    if let Some(split) = split {
+        output["split"] = json!(split);
+    }
+    if eval.ln_correction > 0.0 {
+        output["p-value-uncorrected"] = json!(eval.p_value_uncorrected);
+        output["bonferroni-factor-log10"] = json!(eval.ln_correction / std::f64::consts::LN_10);
+    }
+    output
+}
+
+/// The JSON output of a command: `command`, its arguments, the verdict, and `fields`.
+pub(crate) fn command_json(
+    command: &str,
+    args: &impl Serialize,
+    rejected: bool,
+    fields: Value,
+) -> Value {
+    let mut output = json!({
+        "command": command,
+        "args": args,
+        "result": if rejected { "non-random" } else { "random" },
+    });
+    if let (Some(output), Value::Object(fields)) = (output.as_object_mut(), fields) {
+        output.extend(fields);
+    }
+    output
+}
+
+/// Writes `output` to the file of `-j`, if one was given.
+pub(crate) fn write_json(common: &Common, output: &Value) -> Res<()> {
+    if let Some(path) = &common.json {
+        let mut file = File::create(path).map_err(|e| format!("failed to create '{path}': {e}"))?;
+        file.write_all(serde_json::to_string_pretty(output)?.as_bytes())
+            .map_err(|e| format!("failed to write '{path}': {e}"))?;
+    }
+    Ok(())
+}
+
+/// Reports the evaluation of one distinguisher, for `cooltest search` and `cooltest
+/// evaluate-distinguisher`, and returns whether the randomness hypothesis was rejected.
+pub(crate) fn report_histogram(
+    command: &str,
+    args: &impl Serialize,
+    common: &Common,
     hist: &Histogram,
     testing: Blocks,
-    args: &Args,
     split: Option<Split>,
     ln_correction: f64,
 ) -> Res<bool> {
     let eval = evaluate_histogram(hist, testing, ln_correction);
-    print_results(&eval, args.alpha, hist);
-
-    if let Some(path) = &args.json {
-        let mut output = json!({
-            "args": args,
-            "dis": hist,
-            "result": if eval.p_value >= args.alpha {"random"} else {"non-random"},
-            "p-value": eval.p_value,
-            "z-score": eval.z_score,
-            "blocks": testing.len(),
-            "positive": eval.count,
-            "histogram": eval.bins,
-        });
-        if let Some(split) = split {
-            output["split"] = json!(split);
-        }
-        if ln_correction > 0.0 {
-            output["p-value-uncorrected"] = json!(eval.p_value_uncorrected);
-            output["bonferroni-factor-log10"] = json!(ln_correction / std::f64::consts::LN_10);
-        }
-
-        let mut file = File::create(path).map_err(|e| format!("failed to create '{path}': {e}"))?;
-        file.write_all(serde_json::to_string_pretty(&output)?.as_bytes())
-            .map_err(|e| format!("failed to write '{path}': {e}"))?;
-    }
-
-    Ok(eval.p_value < args.alpha)
-}
-
-fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
-    let bins = &eval.bins;
+    let rejected = eval.p_value < common.alpha;
     statusln!("{}", "-".repeat(80));
     statusln!("RESULTS:\n");
+    print_histogram(&eval, hist);
+    print_verdict(eval.p_value, common.alpha);
+    let fields = histogram_json(hist, &eval, testing.len(), split);
+    write_json(common, &command_json(command, args, rejected, fields))?;
+    Ok(rejected)
+}
 
+/// Prints whether the p-value rejects the randomness hypothesis at `alpha`.
+pub(crate) fn print_verdict(p_value: f64, alpha: f64) {
+    if p_value >= alpha {
+        statusln!(
+            "As the p-value >= alpha {alpha:.0e}, the randomness hypothesis cannot be rejected."
+        );
+        statusln!("= CoolTest could not find statistically significant non-randomness.");
+    } else {
+        statusln!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
+        statusln!("= Data is not random.");
+    }
+}
+
+/// Prints the histogram of `hist` on the tested blocks, its z-score and its p-value.
+pub(crate) fn print_histogram(eval: &Evaluation, hist: &Histogram) {
+    let bins = &eval.bins;
     statusln!("Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):\n");
     // Calculate prefix width: "x{N} " per bit + "| [" + 1 digit per bit + "] | "
     let bits_prefix = hist
@@ -150,15 +199,6 @@ fn print_results(eval: &Evaluation, alpha: f64, hist: &Histogram) {
             },
             eval.p_value_uncorrected
         );
-    }
-    if eval.p_value >= alpha {
-        statusln!(
-            "As the p-value >= alpha {alpha:.0e}, the randomness hypothesis cannot be rejected."
-        );
-        statusln!("= CoolTest could not find statistically significant non-randomness.");
-    } else {
-        statusln!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
-        statusln!("= Data is not random.");
     }
 }
 

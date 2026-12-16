@@ -9,35 +9,55 @@ mod split;
 mod tests;
 
 use crate::bottomup::bottomup;
-use crate::common::Args;
 use autotest::autotest;
 use bottomup::Histogram;
 use clap::Parser;
 use common::{
-    load_data, set_quiet, statusln, validate_args, warn_if_underpowered, whole_blocks, Res,
-    SubCommand,
+    load_data, set_quiet, statusln, warn_if_underpowered, whole_blocks, Cli, Command, EvaluateArgs,
+    Res, SearchArgs, SplitArgs,
 };
 use complementary::complementary;
-use results::{describe_count, results};
+use results::{describe_count, report_histogram};
 use split::{ln_correction, split_blocks, Blocks, Split, DEFAULT_NO_SPLIT_MAX_K};
 use std::fs;
 use std::time::Instant;
 
-/// Searches one part of the data for a distinguisher and evaluates it on the other, as
-/// `args.split` divides them. Returns whether the randomness hypothesis was rejected.
-fn run_bottomup(args: &Args) -> Res<bool> {
-    let data = load_data(&args.data_source)?;
-    let split = args.split.resolve(args.k);
-    if args.split == Split::Default && split != Split::None {
+/// Notes about settings that have no effect, and about a block size that makes the search slow.
+fn check_settings(block: usize, split: &SplitArgs) {
+    if split.seed != 0 && split.split != Split::Random {
+        statusln!("--seed only affects --split random.");
+    }
+    if block > 600 {
+        statusln!(
+            "With block size {block}, the computation can take long time, consider using smaller \
+             block size."
+        );
+    }
+}
+
+/// `cooltest search`: searches one part of the data for a distinguisher and evaluates it on the
+/// other, as `--split` divides them. Returns whether the randomness hypothesis was rejected.
+fn search(args: &SearchArgs) -> Res<bool> {
+    if args.k > args.block {
+        return Err(format!(
+            "k = {} is larger than block size {}: a block does not have that many bits",
+            args.k, args.block
+        )
+        .into());
+    }
+    check_settings(args.block, &args.split);
+    let data = load_data(args.common.file())?;
+    let split = args.split.split.resolve(args.k);
+    if args.split.split == Split::Default && split != Split::None {
         statusln!(
             "--split default uses {} for k > {DEFAULT_NO_SPLIT_MAX_K}.",
             split.name()
         );
     }
-    let halves = split_blocks(&data, args.block, split, args.seed)?;
+    let halves = split_blocks(&data, args.block, split, args.split.seed)?;
     let ln_corr = ln_correction(split, args.block, args.k);
     if split == Split::None {
-        let why = if args.split == Split::Default {
+        let why = if args.split.split == Split::Default {
             format!(" (--split default for k <= {DEFAULT_NO_SPLIT_MAX_K})")
         } else {
             String::new()
@@ -48,70 +68,79 @@ fn run_bottomup(args: &Args) -> Res<bool> {
             describe_count(ln_corr)
         );
     }
-    warn_if_underpowered(halves.test().len(), args.alpha, args.k, ln_corr);
+    warn_if_underpowered(halves.test().len(), args.common.alpha, args.k, ln_corr);
 
     let start = Instant::now();
-    let hist = bottomup(halves.search(), args.k, args.threads)?;
+    let hist = bottomup(halves.search(), args.k, args.common.threads)?;
     statusln!("Search for distinguisher finished in {:?}", start.elapsed());
 
-    results(&hist, halves.test(), args, Some(split), ln_corr)
+    report_histogram(
+        "search",
+        args,
+        &args.common,
+        &hist,
+        halves.test(),
+        Some(split),
+        ln_corr,
+    )
 }
 
-fn run_evaluate(args: &mut Args, dis_path: &str) -> Res<bool> {
-    let contents =
-        fs::read_to_string(dis_path).map_err(|e| format!("failed to read '{dis_path}': {e}"))?;
-    let hist: Histogram = serde_json::from_str(&contents)
-        .map_err(|e| format!("invalid distinguisher json in '{dis_path}': {e}"))?;
-    hist.validate()?;
-
-    args.block = hist.block_size;
-    args.k = hist.bits.len();
-
-    let data = load_data(&args.data_source)?;
-    let testing_data = whole_blocks(&data, hist.block_size)?;
-    let testing = Blocks::all(testing_data, hist.block_size);
-    warn_if_underpowered(testing.len(), args.alpha, hist.bits.len(), 0.0);
-    if args.split != Split::Default {
-        statusln!("--split is ignored by evaluate.");
+/// Reads a distinguisher from JSON: the output of `-j`, which holds it under `dis`, or the
+/// distinguisher alone.
+fn parse_distinguisher(json: &str) -> Res<Histogram> {
+    let mut value: serde_json::Value = serde_json::from_str(json)?;
+    if let Some(dis) = value.get_mut("dis") {
+        value = dis.take();
     }
+    let hist: Histogram = serde_json::from_value(value)?;
+    hist.validate()?;
+    Ok(hist)
+}
+
+fn read_distinguisher(path: &str) -> Res<Histogram> {
+    let contents = fs::read_to_string(path).map_err(|e| format!("failed to read '{path}': {e}"))?;
+    parse_distinguisher(&contents)
+        .map_err(|e| format!("invalid distinguisher json in '{path}': {e}").into())
+}
+
+/// `cooltest evaluate-distinguisher`: evaluates a saved distinguisher on the whole input.
+fn evaluate_distinguisher(args: &EvaluateArgs) -> Res<bool> {
+    let hist = read_distinguisher(&args.distinguisher)?;
+    let data = load_data(args.common.file())?;
+    let testing = Blocks::all(whole_blocks(&data, hist.block_size)?, hist.block_size);
+    warn_if_underpowered(testing.len(), args.common.alpha, hist.bits.len(), 0.0);
     statusln!(
         "The whole input file is used for evaluation. The p-value is only valid if this file is \
          disjoint from the data the distinguisher was trained on."
     );
-
-    results(&hist, testing, args, None, 0.0)
+    report_histogram(
+        "evaluate-distinguisher",
+        args,
+        &args.common,
+        &hist,
+        testing,
+        None,
+        0.0,
+    )
 }
 
-fn run(mut args: Args) -> Res<bool> {
-    validate_args(&args)?;
-
-    statusln!("\n{args:?}\n");
-
-    if args.seed != 0 && args.split != Split::Random {
-        statusln!("--seed only affects --split random.");
-    }
-
-    let histogram_search = !matches!(args.subcommand, Some(SubCommand::Complementary { .. }));
-    if args.block > 600 && histogram_search {
-        statusln!(
-            "With block size {}, the computation can take long time, consider using smaller block size.",
-            args.block
-        );
-    }
-
-    match args.subcommand.clone() {
-        Some(SubCommand::Evaluate { dis_path }) => run_evaluate(&mut args, &dis_path),
-        Some(SubCommand::Autotest {}) => autotest(args),
-        Some(SubCommand::Complementary { test }) => complementary(&args, &test),
-        None => run_bottomup(&args),
+fn run(cli: &Cli) -> Res<bool> {
+    match &cli.command {
+        None => {
+            check_settings(cli.autotest.block, &cli.autotest.split);
+            autotest(&cli.autotest)
+        }
+        Some(Command::Search(args)) => search(args),
+        Some(Command::EvaluateDistinguisher(args)) => evaluate_distinguisher(args),
+        Some(Command::Complementary(test)) => complementary(test),
     }
 }
 
 fn main() {
-    let args = Args::parse();
-    set_quiet(args.quiet);
+    let cli = Cli::parse();
+    set_quiet(cli.common().quiet);
 
-    match run(args) {
+    match run(&cli) {
         Ok(rejected) => {
             if rejected {
                 std::process::exit(1);

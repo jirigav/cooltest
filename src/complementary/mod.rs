@@ -19,29 +19,49 @@ mod linear_complexity;
 mod pair_difference;
 mod stats;
 
-use crate::common::{load_data, statusln, Args, Res};
-use crate::split::Split;
+use crate::common::{load_data, parse_block_size, statusln, Common, Res};
+use crate::results::{command_json, print_verdict, write_json};
 use clap::Subcommand;
-use pair_difference::Pairing;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::fs::File;
-use std::io::Write;
+pub(crate) use pair_difference::Pairing;
+use serde::Serialize;
+use serde_json::{json, Value};
 use std::time::Instant;
 
-/// The complementary tests, as `cooltest <FILE> complementary <TEST>` names them.
-#[derive(Subcommand, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A complementary test and its settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "test")]
 pub(crate) enum ComplementaryTest {
+    #[serde(rename = "pair-difference")]
+    PairDifference { pairing: Pairing, lane: usize },
+    #[serde(rename = "linear-complexity")]
+    LinearComplexity { length: usize },
+    #[serde(rename = "collision")]
+    Collision { width: usize },
+}
+
+/// Default number of bits of each lane in the linear-complexity test.
+pub(crate) const DEFAULT_LENGTH: usize = 100_000;
+/// Default size of a value in the collision test, in bits.
+pub(crate) const DEFAULT_WIDTH: usize = 32;
+
+/// `cooltest complementary <TEST>`: the complementary tests and their options.
+#[derive(Subcommand, Debug, Clone)]
+#[command(subcommand_value_name = "TEST", subcommand_help_heading = "Tests")]
+pub(crate) enum ComplementaryCommand {
     /// Compare pairs of related outputs bit by bit: the two halves of each block of SAC data, or
     /// consecutive blocks.
     ///
     /// For every pair (y1, y2) it takes D = y1 XOR y2 and tests whether its bits are fair coins,
     /// over all of D and per lane (word) of D, and whether lanes of D with at most 2 set bits
     /// are too frequent, over all of D and per lane. The p-value is 4 times the smallest of the
-    /// four. Uses -b; the halves (or blocks, with --pairing consecutive) must be whole lanes.
+    /// four.
     #[command(name = "pair-difference")]
-    #[serde(rename = "pair-difference")]
     PairDifference {
+        /// Block size in bits: twice the output size with --pairing halves (SAC data), the
+        /// output size with --pairing consecutive. The outputs must be whole lanes.
+        #[arg(short, long, default_value_t = 128, value_parser = parse_block_size)]
+        block: usize,
+
         /// Which outputs form a pair.
         #[arg(long, value_enum, default_value_t = Pairing::Halves)]
         pairing: Pairing,
@@ -50,6 +70,9 @@ pub(crate) enum ComplementaryTest {
         /// tested function.
         #[arg(long, default_value_t = 32, value_parser = parse_lane)]
         lane: usize,
+
+        #[command(flatten)]
+        common: Common,
     },
 
     /// Compute the linear complexity of every bit position of the block (Berlekamp-Massey).
@@ -58,27 +81,66 @@ pub(crate) enum ComplementaryTest {
     /// is about half its length. A generator that is linear over GF(2) gives every lane at most
     /// the degree of its recurrence, which the test detects once --length exceeds about twice
     /// that degree. The p-value is that of the most extreme lane, times the number of lanes.
-    /// Uses -b; the time grows with -b and with the square of --length.
+    /// The time grows with -b and with the square of --length.
     #[command(name = "linear-complexity")]
-    #[serde(rename = "linear-complexity")]
     LinearComplexity {
+        /// Block size in bits: one lane per bit of the block.
+        #[arg(short, long, default_value_t = 128, value_parser = parse_block_size)]
+        block: usize,
+
         /// Bits of each lane to use (one per block), at most the number of blocks.
-        #[arg(long, default_value_t = 100_000, value_parser = parse_length)]
+        #[arg(long, default_value_t = DEFAULT_LENGTH, value_parser = parse_length)]
         length: usize,
+
+        #[command(flatten)]
+        common: Common,
     },
 
     /// Count repeated values among all values of --width bits (a birthday test).
     ///
     /// Too few repeats show values drawn without replacement, such as a block cipher with a small
-    /// block in counter mode; too many show values that are not uniform. Two-sided. Ignores -b.
+    /// block in counter mode; too many show values that are not uniform. Two-sided.
     #[command(name = "collision")]
-    #[serde(rename = "collision")]
     Collision {
         /// Size of a value in bits: 8, 16, ..., 64. There must be fewer values in the input than
         /// 2^width; about 2^(width/2) values or more give the test its power.
-        #[arg(long, default_value_t = 32, value_parser = parse_width)]
+        #[arg(long, default_value_t = DEFAULT_WIDTH, value_parser = parse_width)]
         width: usize,
+
+        #[command(flatten)]
+        common: Common,
     },
+}
+
+impl ComplementaryCommand {
+    pub(crate) fn common(&self) -> &Common {
+        match self {
+            ComplementaryCommand::PairDifference { common, .. }
+            | ComplementaryCommand::LinearComplexity { common, .. }
+            | ComplementaryCommand::Collision { common, .. } => common,
+        }
+    }
+
+    /// The test, and the block size it reads the data in (`None` for the collision test).
+    fn test(&self) -> (ComplementaryTest, Option<usize>) {
+        match *self {
+            ComplementaryCommand::PairDifference {
+                block,
+                pairing,
+                lane,
+                ..
+            } => (
+                ComplementaryTest::PairDifference { pairing, lane },
+                Some(block),
+            ),
+            ComplementaryCommand::LinearComplexity { block, length, .. } => {
+                (ComplementaryTest::LinearComplexity { length }, Some(block))
+            }
+            ComplementaryCommand::Collision { width, .. } => {
+                (ComplementaryTest::Collision { width }, None)
+            }
+        }
+    }
 }
 
 fn parse_lane(s: &str) -> Result<usize, String> {
@@ -131,58 +193,80 @@ pub(crate) struct Outcome {
     pub(crate) json: serde_json::Value,
 }
 
-/// Runs `test` on `data`, read as `block`-bit blocks where the test uses blocks.
-pub(crate) fn run_test(data: &[u8], block: usize, test: &ComplementaryTest) -> Res<Outcome> {
-    match test {
-        ComplementaryTest::PairDifference { pairing, lane } => {
-            pair_difference::pair_difference(data, block, *pairing, *lane)
+/// Runs `test` on `data` on `threads` threads, reading the data as `block`-bit blocks where the
+/// test uses blocks.
+pub(crate) fn run_test(
+    data: &[u8],
+    block: usize,
+    test: ComplementaryTest,
+    threads: usize,
+) -> Res<Outcome> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    // Errors come back from the pool as text: `Box<dyn Error>` cannot cross threads.
+    let outcome = pool.install(|| {
+        match test {
+            ComplementaryTest::PairDifference { pairing, lane } => {
+                pair_difference::pair_difference(data, block, pairing, lane)
+            }
+            ComplementaryTest::LinearComplexity { length } => {
+                linear_complexity::linear_complexity_test(data, block, length)
+            }
+            ComplementaryTest::Collision { width } => collision::collision_test(data, width),
         }
-        ComplementaryTest::LinearComplexity { length } => {
-            linear_complexity::linear_complexity_test(data, block, *length)
-        }
-        ComplementaryTest::Collision { width } => collision::collision_test(data, *width),
-    }
+        .map_err(|e| e.to_string())
+    })?;
+    Ok(outcome)
 }
 
-/// Runs the complementary test `test` on the input of `args` and reports the outcome. Returns
-/// whether the randomness hypothesis was rejected.
-pub(crate) fn complementary(args: &Args, test: &ComplementaryTest) -> Res<bool> {
-    if args.split != Split::Default {
-        statusln!("--split is ignored by the complementary tests.");
-    }
-    let data = load_data(&args.data_source)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(args.threads)
-        .build()?;
+/// The JSON fields that describe an outcome.
+pub(crate) fn outcome_json(outcome: &Outcome) -> Value {
+    json!({
+        "p-value": outcome.p_value,
+        "statistics": outcome.statistics.iter().map(|s| json!({
+            "name": s.name,
+            "description": s.description,
+            "p-value": s.p_value,
+        })).collect::<Vec<_>>(),
+        "details": outcome.json,
+    })
+}
+
+/// Runs `cooltest complementary <TEST>` and reports the outcome. Returns whether the randomness
+/// hypothesis was rejected.
+pub(crate) fn complementary(command: &ComplementaryCommand) -> Res<bool> {
+    let common = command.common();
+    let (test, block) = command.test();
+    let data = load_data(common.file())?;
     let start = Instant::now();
-    // Errors come back from the pool as text: `Box<dyn Error>` cannot cross threads.
-    let outcome = pool.install(|| run_test(&data, args.block, test).map_err(|e| e.to_string()))?;
+    let outcome = run_test(&data, block.unwrap_or(8), test, common.threads)?;
     statusln!("{} finished in {:?}", outcome.title, start.elapsed());
 
-    print_outcome(&outcome, args.alpha);
-    if let Some(path) = &args.json {
-        let output = json!({
-            "args": args,
-            "test": outcome.title,
-            "result": if outcome.p_value >= args.alpha {"random"} else {"non-random"},
-            "p-value": outcome.p_value,
-            "statistics": outcome.statistics.iter().map(|s| json!({
-                "name": s.name,
-                "description": s.description,
-                "p-value": s.p_value,
-            })).collect::<Vec<_>>(),
-            "details": outcome.json,
-        });
-        let mut file = File::create(path).map_err(|e| format!("failed to create '{path}': {e}"))?;
-        file.write_all(serde_json::to_string_pretty(&output)?.as_bytes())
-            .map_err(|e| format!("failed to write '{path}': {e}"))?;
-    }
-    Ok(outcome.p_value < args.alpha)
-}
-
-fn print_outcome(outcome: &Outcome, alpha: f64) {
+    let rejected = outcome.p_value < common.alpha;
     statusln!("{}", "-".repeat(80));
     statusln!("RESULTS ({}):\n", outcome.title);
+    print_outcome(&outcome);
+    print_verdict(outcome.p_value, common.alpha);
+
+    let mut args = json!(common);
+    if let Some(block) = block {
+        args["block"] = json!(block);
+    }
+    if let (Some(args), Value::Object(settings)) = (args.as_object_mut(), json!(test)) {
+        args.extend(settings.into_iter().filter(|(key, _)| key != "test"));
+    }
+    let mut fields = outcome_json(&outcome);
+    fields["test"] = json!(outcome.title);
+    write_json(
+        common,
+        &command_json("complementary", &args, rejected, fields),
+    )?;
+    Ok(rejected)
+}
+
+/// Prints what the test looked at, its statistics and its p-value.
+pub(crate) fn print_outcome(outcome: &Outcome) {
     for line in &outcome.setup {
         statusln!("{line}");
     }
@@ -203,16 +287,4 @@ fn print_outcome(outcome: &Outcome, alpha: f64) {
     }
     statusln!();
     statusln!("P-value: {:.0e} ({})", outcome.p_value, outcome.combination);
-    if outcome.p_value >= alpha {
-        statusln!(
-            "As the p-value >= alpha {alpha:.0e}, the randomness hypothesis cannot be rejected."
-        );
-        statusln!(
-            "= The {} found no statistically significant non-randomness.",
-            outcome.title.to_lowercase()
-        );
-    } else {
-        statusln!("As the p-value < alpha {alpha:.0e}, the randomness hypothesis is REJECTED.");
-        statusln!("= Data is not random.");
-    }
 }

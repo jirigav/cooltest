@@ -19,14 +19,14 @@ python generate_data.py
 
 | # | Example | Shows |
 | --- | --- | --- |
-| 1 | [Test a file with the default settings](01-default-run.md) | What a pass and a rejection look like, and how to read the histogram |
-| 2 | [Let autotest pick the configuration](02-autotest.md) | Sweeping block sizes with a corrected alpha when you do not know the block structure |
-| 3 | [Choose the block size and histogram width by hand](03-block-size-and-k.md) | `-b` and `-k`, and how much a mismatched block size costs |
-| 4 | [Save the result as JSON and re-use the distinguisher](04-json-and-evaluate.md) | `-j` and the `evaluate` subcommand, for a verdict on data the search never saw |
-| 5 | [Use the exit code in a script](05-exit-code.md) | `--exit-code` and `-q` for automated checks |
+| 1 | [Test a file with the default settings](01-default-run.md) | What autotest prints for a pass and a rejection, and how to read a histogram |
+| 2 | [How autotest works](02-autotest.md) | The ladder of block sizes, the complementary tests and the corrected alpha, for data whose structure you do not know |
+| 3 | [Choose the block size and histogram width by hand](03-block-size-and-k.md) | `cooltest search` with `-b` and `-k`, and how much a mismatched block size costs |
+| 4 | [Save the result as JSON and re-use the distinguisher](04-json-and-evaluate.md) | `-j` and `cooltest evaluate-distinguisher`, for a verdict on data the search never saw |
+| 5 | [Use the exit code in a script](05-exit-code.md) | The exit code and `-q` for automated checks |
 | 6 | [Larger blocks, multiple threads](06-threads.md) | `-t`, and how the search cost scales with block size and `k` |
 | 7 | [Choose how the data are split](07-split-modes.md) | The five `--split` modes, and a pattern that contiguous halves miss |
-| 8 | [Run a complementary test](08-complementary-tests.md) | The `complementary` subcommand, and a generator that passes the histogram search but is linear |
+| 8 | [Run a complementary test](08-complementary-tests.md) | `cooltest complementary`, and a generator that passes the histogram search but is linear |
 
 ## Files in this folder
 

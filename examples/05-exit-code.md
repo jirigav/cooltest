@@ -1,7 +1,8 @@
 # Example 5: Use the exit code in a script
 
-CoolTest returns exit codes so that the result can be automatically processed. In such case `-q` 
-can be used to suppress progress bars and status messages.
+CoolTest returns exit codes so that the result can be automatically processed, the same for
+autotest and for every command. In such case `-q` can be used to suppress progress bars and
+status messages.
 
 | Exit status | Meaning |
 | --- | --- |
