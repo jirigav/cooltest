@@ -11,14 +11,27 @@ $ cooltest search -b 256 -k 2 -t 4 data/good.bin
 ```
 
 ```
+Histogram search of data/good.bin (8.0 MB), 256-bit blocks, k = 2:
+  250000 blocks, all searched and tested; p-value corrected for 326912 functions.
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x43 x48                                                              vs expected
+  0   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +1.3%
+  0   0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +0.2%
+  1   0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +0.1%
+————————————————————————————————————————————————————————————————————————————————
+  1   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -1.6%
+
 Z-score: 4.503332099679081
-P-value: 1e0
-(Bonferroni-corrected for 326912 functions of up to 2 bits, since the distinguisher was chosen on the same data; uncorrected p-value 3e-6)
-As the p-value >= alpha 1e-4, the randomness hypothesis cannot be rejected.
-= CoolTest could not find statistically significant non-randomness.
+P-value: 1
+(Bonferroni-corrected for 326912 functions of up to 2 bits, since the distinguisher was chosen on the same data; uncorrected p-value 3.3e-6)
+
+Result: no significant non-randomness found (p = 1 >= alpha 1e-4).
 ```
 
-Be aware of how quickly the search grows. On 8 MB with 4 threads, `-b 256 -k 2`
+`--detailed` adds the time the search took. Be aware of how quickly the search
+grows. On 8 MB with 4 threads, `-b 256 -k 2`
 finishes in a few hundredths of a second; `-b 256 -k 3` has to search 2.7 million
 bit triples instead of 32 640 pairs and takes under a second; `-b 256 -k 4`
 covers 174 million 4-bit subsets and takes about a minute on a modern desktop

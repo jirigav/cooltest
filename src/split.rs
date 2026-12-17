@@ -1,6 +1,6 @@
 //! How the blocks are divided between the distinguisher search and its evaluation.
 
-use crate::common::{statusln, whole_blocks, Res};
+use crate::common::{whole_blocks, Res};
 use clap::ValueEnum;
 use rand::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -345,16 +345,6 @@ pub(crate) fn split_blocks(
             } else {
                 random_mask(n_blocks, seed)
             };
-            let searched: usize = mask.iter().map(|w| w.count_ones() as usize).sum();
-            let what = if split == Split::Golden {
-                "Golden-ratio split".to_string()
-            } else {
-                format!("Random split (seed {seed})")
-            };
-            statusln!(
-                "{what}: {searched} blocks for the search, {} for the test.",
-                n_blocks - searched
-            );
             Division::Mask(mask)
         }
         Split::Default => unreachable!("--split default must be resolved for k first"),

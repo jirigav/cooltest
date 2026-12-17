@@ -1,6 +1,5 @@
 # Example 3: Choose the block size and histogram width by hand
 
-
 `cooltest search` runs one histogram search with the block size and histogram
 width you choose, instead of the ladder of autotest. `-b` sets the block size in
 bits and should match the structure you suspect. The counter data repeats every
@@ -11,13 +10,21 @@ $ cooltest search -b 128 -k 1 data/counter.bin
 ```
 
 ```
-x0 | [0] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
+Histogram search of data/counter.bin (8.0 MB), 128-bit blocks, k = 1:
+  500000 blocks, all searched and tested; p-value corrected for 256 functions.
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x0                                                                   vs expected
+ 0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +100.0%
 ————————————————————————————————————————————————————————————————————————————————
-x0 | [1] |
+ 1 |                                                                     -100.0%
 
 Z-score: 707.1067811865476
-P-value: 0e0
-(Bonferroni-corrected for 256 functions of 1 bit, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
+P-value: < 1e-300
+(Bonferroni-corrected for 256 functions of 1 bit, since the distinguisher was chosen on the same data; uncorrected p-value < 1e-300)
+
+Result: NOT RANDOM (p < 1e-300 < alpha 1e-4).
 ```
 
 With `-k 1` the histogram has only two bins, and a single bit is enough here:
@@ -32,15 +39,40 @@ $ cooltest search -b 64 -k 4 data/biased.bin
 ```
 
 ```
+Histogram search of data/biased.bin (8.0 MB), 64-bit blocks, k = 4:
+  1000000 blocks, all searched and tested; p-value corrected for 41050580384 functions.
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x0 x1 x2 x3                                                          vs expected
+ 0  0  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +5.7%
+ 0  0  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +5.2%
+ 1  1  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +5.1%
+ 1  0  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +4.9%
+ 1  0  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +4.9%
+ 0  1  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +4.7%
+ 0  1  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +4.6%
+ 1  1  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +4.4%
+————————————————————————————————————————————————————————————————————————————————
+ 1  1  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎       -4.3%
+ 0  0  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎       -4.5%
+ 0  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎       -4.8%
+ 1  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎       -4.8%
+ 1  0  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎        -5.1%
+ 0  0  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎        -5.3%
+ 0  1  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎        -5.4%
+ 1  0  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎        -5.5%
+
 Z-score: 49.464
-P-value: 0e0
-(Bonferroni-corrected for 41050580384 functions of up to 4 bits, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
-As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
-= Data is not random.
+P-value: < 1e-300
+(Bonferroni-corrected for 41050580384 functions of up to 4 bits, since the distinguisher was chosen on the same data; uncorrected p-value < 1e-300)
+
+Result: NOT RANDOM (p < 1e-300 < alpha 1e-4).
 ```
 
 Note the weaker z-score than in [Example 1](01-default-run.md) (49.5 against
-70.9). The bias was injected on a 128-bit grid, so with 64-bit blocks only every
+70.9): each value with x3 = 1 is about 5% more frequent than expected, not 10%.
+The bias was injected on a 128-bit grid, so with 64-bit blocks only every
 second block carries it. Matching `-b` to the real structure of the data matters 
 more than any other setting.
 

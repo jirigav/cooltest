@@ -7,8 +7,9 @@ that one saved distinguisher to fresh data, without searching again.
 This matters for a genuinely independent verdict. A normal run either tests on
 blocks the search never saw or corrects its p-value for the search, but if you
 tune `-b` and `-k` against the same file until something rejects, the reported
-p-value no longer accounts for all the configurations you tried. Freezing the distinguisher and
-evaluating it on data it has never seen gives a p-value you can quote.
+p-value no longer accounts for all the configurations you tried. Freezing the
+distinguisher and evaluating it on data it has never seen gives a p-value you
+can quote.
 
 ```
 $ mkdir -p out
@@ -38,17 +39,33 @@ $ cooltest evaluate-distinguisher -d out/result.json out/holdout.bin
 ```
 
 ```
-The whole input file is used for evaluation. The p-value is only valid if this file is disjoint from the data the distinguisher was trained on.
-...
+Distinguisher of out/result.json on out/holdout.bin (4.0 MB): 250000 blocks of 128 bits.
+  The p-value is valid only if this file is disjoint from the data the distinguisher was found on.
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x0 x1 x3                                                             vs expected
+ 0  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +9.7%
+ 1  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +9.5%
+ 1  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +10.5%
+ 0  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +10.1%
+————————————————————————————————————————————————————————————————————————————————
+ 0  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎              -9.6%
+ 1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎             -10.5%
+ 1  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎             -10.4%
+ 0  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎              -9.2%
+
 Z-score: 49.668
-P-value: 0e0
-As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
-= Data is not random.
+P-value: < 1e-300
+
+Result: NOT RANDOM (p < 1e-300 < alpha 1e-4).
 ```
 
-There is no training split here, because the whole input file is evaluated, so
-it is up to you to make sure the file is disjoint from the training data. Above,
-the two halves were cut apart before the search ever ran.
+The rows keep the order of the search on `out/train.bin`, and the counts are
+those of `out/holdout.bin`. There is no training split here, because the whole
+input file is evaluated, so it is up to you to make sure the file is disjoint
+from the training data. Above, the two halves were cut apart before the search
+ever ran.
 
 The JSON output of autotest (`cooltest -j out/result.json out/train.bin`) also
 has a `dis` key: the distinguisher of its histogram search with the smallest

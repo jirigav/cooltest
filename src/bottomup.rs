@@ -3,7 +3,7 @@ use rayon::prelude::*;
 use std::cmp::Ordering;
 
 use crate::bitslice::{and_into, and_popcount, popcount, transform_data, Data};
-use crate::common::{bits_block_eval, new_progress_bar, statusln, Res, MAX_K};
+use crate::common::{bits_block_eval, new_progress_bar, Res, MAX_K};
 use crate::split::Blocks;
 use serde::{Deserialize, Serialize};
 
@@ -503,10 +503,7 @@ fn for_each_group(
         top: Vec::new(),
         top_start: 0,
     };
-    let pb = new_progress_bar(
-        (groups.len() * data.n_tiles()) as u64,
-        "Distinguisher search",
-    );
+    let pb = new_progress_bar((groups.len() * data.n_tiles()) as u64, "Searching");
     for &group in &groups {
         count_group(data, &mut counts, group, &pb);
         f(&counts, group);
@@ -554,15 +551,12 @@ pub(crate) fn bottomup(blocks: Blocks, k: usize, threads: usize) -> Res<Histogra
         .build()?;
     let res = pool.install(|| {
         let transformed = transform_data(blocks);
-        statusln!("Searching for distinguisher...");
         search(&transformed, k)
     })?;
 
     let res = res.ok_or_else(|| {
         format!("no distinguisher found: there are no {k}-bit subsets of a {block_size}-bit block")
     })?;
-
-    statusln!("Distinguisher: {res:?}");
     Ok(res)
 }
 

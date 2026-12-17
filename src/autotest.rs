@@ -3,20 +3,23 @@
 //! many tests: each level runs the tests of the level before it first, then its own.
 
 use crate::bottomup::{bottomup, Histogram};
-use crate::common::{load_data, statusln, warn_if_underpowered, AutotestArgs, Res};
+use crate::common::{
+    detailln, is_detailed, load_data, new_spinner, set_progress_label, statusln, underpowered,
+    AutotestArgs, Res,
+};
 use crate::complementary::{
-    outcome_json, print_outcome, run_test, ComplementaryTest, Outcome, Pairing, DEFAULT_LENGTH,
+    outcome_json, outcome_lines, run_test, ComplementaryTest, Outcome, Pairing, DEFAULT_LENGTH,
     DEFAULT_WIDTH,
 };
 use crate::results::{
-    command_json, describe_count, evaluate_histogram, histogram_json, print_histogram,
-    print_verdict, write_json, Evaluation,
+    command_json, describe_split, evaluate_histogram, fmt_duration, fmt_number, fmt_size,
+    histogram_json, p_is, print_histogram, print_verdict, selected_counts, write_json, Evaluation,
 };
 use crate::split::{ln_correction, split_blocks, Split, DEFAULT_NO_SPLIT_MAX_K};
 use clap::ValueEnum;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const GB: usize = 1000000000;
 const MB: usize = 1000000;
@@ -312,13 +315,16 @@ fn collision_input(raw: &[u8], width: usize) -> &[u8] {
 
 /// One test of autotest and what came of it.
 struct Row {
-    /// The level that adds the test.
-    level: Level,
     name: String,
     /// The test's p-value, or why it was not run.
     result: Result<f64, String>,
     /// What is needed to show the test in detail, when it ran.
     detail: Option<Detail>,
+    /// Warnings, printed under the test.
+    notes: Vec<String>,
+    /// How the test ran, printed under it with --detailed.
+    details: Vec<String>,
+    time: Duration,
     json: Value,
 }
 
@@ -328,12 +334,14 @@ enum Detail {
 }
 
 impl Row {
-    fn not_run(level: Level, name: String, why: String, json: Value) -> Row {
+    fn not_run(name: String, why: String, json: Value) -> Row {
         Row {
-            level,
             name,
             result: Err(why),
             detail: None,
+            notes: Vec::new(),
+            details: Vec::new(),
+            time: Duration::ZERO,
             json,
         }
     }
@@ -378,26 +386,41 @@ fn args_plan(args: &AutotestArgs, data_size: usize) -> Vec<(Level, Test)> {
     )
 }
 
-/// Runs the tests of `plan` on `raw`. Returns whether the randomness hypothesis was rejected,
-/// and every test planned.
+/// The JSON entry of `test` before it runs.
+fn test_json(test: Test, level: Level) -> Value {
+    let mut entry = match test {
+        Test::Histogram { block, k } => json!({"test": "histogram", "block": block, "k": k}),
+        Test::Complementary { test, block } => {
+            let mut entry = json!(test);
+            if !matches!(test, ComplementaryTest::Collision { .. }) {
+                entry["block"] = json!(block);
+            }
+            entry
+        }
+    };
+    entry["level"] = json!(level);
+    entry
+}
+
+/// Runs the tests of `plan` on `raw`, printing each as it ends. Returns whether the randomness
+/// hypothesis was rejected, and every test planned.
 fn run_autotest(args: &AutotestArgs, raw: &[u8], plan: &[(Level, Test)]) -> Res<(bool, Vec<Row>)> {
     let common = &args.common;
     let start = Instant::now();
 
     let num_tests = plan.len();
-    let num_searches = plan
-        .iter()
-        .filter(|(_, test)| matches!(test, Test::Histogram { .. }))
-        .count();
     // Bonferroni over every test planned, not just those actually run. Stopping early on the
     // first rejection only makes the correction more conservative, never less.
     let corrected_alpha = common.alpha / (num_tests as f64);
 
-    if args.split.split == Split::Default {
-        statusln!(
-            "--split default uses none for k <= {DEFAULT_NO_SPLIT_MAX_K} and golden for larger k."
-        );
-    }
+    statusln!(
+        "Autotest of {} ({}), level {}: {num_tests} tests at alpha {} / {num_tests} = {} each.",
+        common.file(),
+        fmt_size(raw.len()),
+        args.level.name(),
+        fmt_number(common.alpha),
+        fmt_number(corrected_alpha)
+    );
     if args.level != Level::Quick {
         // The help of the level: its number of tests and time.
         let help = args
@@ -405,55 +428,54 @@ fn run_autotest(args: &AutotestArgs, raw: &[u8], plan: &[(Level, Test)]) -> Res<
             .to_possible_value()
             .and_then(|value| value.get_help().map(|help| help.to_string()))
             .unwrap_or_default();
-        statusln!(
-            "Level {}: {help}. The tests of the levels before it run first.",
+        detailln!(
+            "  Level {}: {help}. The tests of the levels before it run first.",
             args.level.name()
         );
     }
-    statusln!(
-        "Running {} histogram searches and {} complementary tests, significance level adjusted \
-         from {:.0e} to {:.0e}",
-        num_searches,
-        num_tests - num_searches,
-        common.alpha,
-        corrected_alpha
-    );
+    if args.split.split == Split::Default {
+        detailln!(
+            "  --split default: no split for k up to {DEFAULT_NO_SPLIT_MAX_K}, golden above."
+        );
+    }
 
+    let names: Vec<String> = plan.iter().map(|(_, test)| test_name(*test)).collect();
+    let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
     let mut rows: Vec<Row> = Vec::new();
     let mut stopped = false;
-    for &(level, test) in plan {
-        let name = test_name(test);
-        let mut entry = match test {
-            Test::Histogram { block, k } => json!({"test": "histogram", "block": block, "k": k}),
-            Test::Complementary { test, block } => {
-                let mut entry = json!(test);
-                if !matches!(test, ComplementaryTest::Collision { .. }) {
-                    entry["block"] = json!(block);
-                }
-                entry
-            }
-        };
-        entry["level"] = json!(level);
+    let mut stage = None;
+    for (&(level, test), name) in plan.iter().zip(names) {
+        let entry = test_json(test, level);
         if stopped {
-            rows.push(Row::not_run(level, name, "not run".into(), entry));
+            rows.push(Row::not_run(name, "not run".into(), entry));
             continue;
         }
-        let row = match test {
+        if stage != Some(level) {
+            statusln!();
+            if args.level != Level::Quick {
+                match level {
+                    Level::Quick => statusln!("Tests of quick:"),
+                    _ => statusln!("Added by {}:", level.name()),
+                }
+            }
+            stage = Some(level);
+        }
+        let test_start = Instant::now();
+        let mut row = match test {
             Test::Histogram { block, k } => {
-                search_row(args, raw, block, k, corrected_alpha, level, name, entry)?
+                search_row(args, raw, block, k, corrected_alpha, name, entry)?
             }
             Test::Complementary { test, block } => {
-                complementary_row(args, raw, test, block, level, name, entry)
+                complementary_row(args, raw, test, block, name, entry)
             }
         };
-        if let Some(p_value) = row.p_value() {
-            stopped = report_p_value(p_value, corrected_alpha);
+        row.time = test_start.elapsed();
+        print_row(&row, width, corrected_alpha);
+        if !args.run_all && row.p_value().is_some_and(|p| p < corrected_alpha) {
+            stopped = true;
         }
         rows.push(row);
     }
-
-    let tested = rows.iter().filter(|row| row.result.is_ok()).count();
-    statusln!("\nFinished in {:?} ({tested} tests run)", start.elapsed());
 
     let best = smallest(&rows, |_| true).ok_or_else(|| {
         let smallest_block = plan
@@ -474,17 +496,41 @@ fn run_autotest(args: &AutotestArgs, raw: &[u8], plan: &[(Level, Test)]) -> Res<
     let p_value = rows[best].p_value().unwrap();
     let rejected = p_value < corrected_alpha;
 
-    statusln!("{}", "-".repeat(80));
-    statusln!("RESULTS:\n");
-    statusln!("Smallest p-value: {}\n", rows[best].name);
-    match &rows[best].detail {
-        Some(Detail::Histogram { hist, eval }) => print_histogram(eval, hist),
-        Some(Detail::Complementary(outcome)) => print_outcome(outcome),
-        None => {}
-    }
-    print_summary(&rows, args.level, common.alpha);
+    let ran = rows.iter().filter(|row| row.result.is_ok()).count();
+    let time = fmt_duration(start.elapsed());
     statusln!();
-    print_verdict(p_value, corrected_alpha);
+    if stopped {
+        statusln!(
+            "Stopped at the first rejection, after {ran} of {num_tests} tests, in {time}; \
+             --run-all runs every test."
+        );
+    } else if ran == num_tests {
+        statusln!("Ran all {num_tests} tests in {time}.");
+    } else {
+        statusln!(
+            "Ran {ran} of {num_tests} tests in {time}; {} skipped.",
+            num_tests - ran
+        );
+    }
+
+    // The most significant test in detail when it rejects, and with --detailed also when not,
+    // unless its details are already under its row.
+    let row = &rows[best];
+    match &row.detail {
+        Some(Detail::Histogram { hist, eval }) if rejected || is_detailed() => {
+            statusln!("\nMost significant: {}\n", row.name);
+            print_histogram(eval, hist, is_detailed());
+        }
+        Some(Detail::Complementary(outcome)) if rejected && !is_detailed() => {
+            statusln!("\nMost significant: {}", row.name);
+            for line in outcome_lines(outcome, false) {
+                statusln!("{}", format!("  {line}").trim_end());
+            }
+        }
+        _ => {}
+    }
+    statusln!();
+    print_verdict(p_value, corrected_alpha, !rejected);
 
     let mut output = json!({
         "p-value": p_value,
@@ -500,51 +546,85 @@ fn run_autotest(args: &AutotestArgs, raw: &[u8], plan: &[(Level, Test)]) -> Res<
     Ok((rejected, rows))
 }
 
+/// Prints one test as it ends: its name and p-value, marked when it rejects the randomness
+/// hypothesis, then its warnings, and with --detailed its time and how it ran.
+fn print_row(row: &Row, width: usize, alpha: f64) {
+    let result = match &row.result {
+        Ok(p_value) => p_is(*p_value),
+        Err(why) => why.clone(),
+    };
+    let mut line = format!("  {:<width$}  {result:<11}", row.name);
+    if is_detailed() && row.result.is_ok() {
+        line += &format!("  {:>9}", fmt_duration(row.time));
+    }
+    if row.p_value().is_some_and(|p| p < alpha) {
+        line += "  NOT RANDOM";
+    }
+    statusln!("{}", line.trim_end());
+    for note in &row.notes {
+        statusln!("      {note}");
+    }
+    if is_detailed() {
+        for line in &row.details {
+            statusln!("      {line}");
+        }
+    }
+}
+
 /// Runs the histogram search of `k`-bit histograms of `block`-bit blocks.
-#[allow(clippy::too_many_arguments)]
 fn search_row(
     args: &AutotestArgs,
     raw: &[u8],
     block: usize,
     k: usize,
     corrected_alpha: f64,
-    level: Level,
     name: String,
     mut entry: Value,
 ) -> Res<Row> {
     let split = args.split.split.resolve(k);
     let ln_corr = ln_correction(split, block, k);
-    if split == Split::None {
-        statusln!(
-            "\nTesting block size {block}; k = {k} (no split, p-value corrected for {} \
-             functions) ...",
-            describe_count(ln_corr)
-        );
-    } else {
-        statusln!(
-            "\nTesting block size {block}; k = {k} ({} split) ...",
-            split.name()
-        );
-    }
-
     let halves = match split_blocks(raw, block, split, args.split.seed) {
         Ok(halves) => halves,
-        Err(e) => {
-            statusln!("Skipping block size {block}: {e}");
-            return Ok(Row::not_run(level, name, format!("skipped: {e}"), entry));
-        }
+        Err(e) => return Ok(Row::not_run(name, format!("skipped: {e}"), entry)),
     };
-    warn_if_underpowered(halves.test().len(), corrected_alpha, k, ln_corr);
+    let notes = underpowered(halves.test().len(), corrected_alpha, k, ln_corr)
+        .into_iter()
+        .collect();
 
-    let hist = bottomup(halves.search(), k, args.common.threads)?;
+    set_progress_label(&name);
+    let hist = bottomup(halves.search(), k, args.common.threads);
+    set_progress_label("");
+    let hist = hist?;
     let eval = evaluate_histogram(&hist, halves.test(), ln_corr);
-    let fields = histogram_json(&hist, &eval, halves.test().len(), Some(split));
-    extend(&mut entry, fields);
+
+    let mut details = vec![describe_split(&halves, split, args.split.seed, ln_corr)];
+    if ln_corr > 0.0 {
+        details[0] += &format!(" (uncorrected {})", p_is(eval.p_value_uncorrected));
+    }
+    let unused = raw.len() % (block / 8);
+    if unused > 0 {
+        details[0] += &format!("; the last {unused} bytes, less than a block, are not used");
+    }
+    let bits: Vec<String> = hist.bits.iter().map(|bit| format!("x{bit}")).collect();
+    details.push(format!(
+        "Distinguisher: {} of the {} values of bits {}, in {}",
+        hist.best_division,
+        eval.bins.len(),
+        bits.join(" "),
+        selected_counts(&eval, &hist)
+    ));
+
+    extend(
+        &mut entry,
+        histogram_json(&hist, &eval, halves.test().len(), Some(split)),
+    );
     Ok(Row {
-        level,
         name,
         result: Ok(eval.p_value),
         detail: Some(Detail::Histogram { hist, eval }),
+        notes,
+        details,
+        time: Duration::ZERO,
         json: entry,
     })
 }
@@ -555,56 +635,34 @@ fn complementary_row(
     raw: &[u8],
     test: ComplementaryTest,
     block: usize,
-    level: Level,
     name: String,
     mut entry: Value,
 ) -> Row {
-    statusln!("\nRunning the {} ...", lowercase_first(&name));
     let data = match test {
         ComplementaryTest::Collision { width } => collision_input(raw, width),
         _ => raw,
     };
-    match run_test(data, block, test, args.common.threads) {
+    let spinner = new_spinner(&name);
+    let outcome = run_test(data, block, test, args.common.threads);
+    spinner.finish_and_clear();
+    match outcome {
         Ok(outcome) => {
             extend(&mut entry, outcome_json(&outcome));
+            let details = outcome_lines(&outcome, true)
+                .into_iter()
+                .filter(|line| !line.is_empty())
+                .collect();
             Row {
-                level,
                 name,
                 result: Ok(outcome.p_value),
                 detail: Some(Detail::Complementary(outcome)),
+                notes: Vec::new(),
+                details,
+                time: Duration::ZERO,
                 json: entry,
             }
         }
-        Err(e) => {
-            statusln!("Skipping the {}: {e}", lowercase_first(&name));
-            Row::not_run(level, name, format!("skipped: {e}"), entry)
-        }
-    }
-}
-
-/// Prints every test with its p-value, under the level that adds it when there are several.
-fn print_summary(rows: &[Row], level: Level, alpha: f64) {
-    statusln!(
-        "\nAll tests (alpha {alpha:.0e} divided by {} tests):",
-        rows.len()
-    );
-    let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0);
-    for stage in Level::ALL.into_iter().filter(|&stage| stage <= level) {
-        let indent = if level == Level::Quick {
-            "  "
-        } else {
-            match stage {
-                Level::Quick => statusln!("  Quick:"),
-                _ => statusln!("  Added by {}:", stage.name()),
-            }
-            "    "
-        };
-        for row in rows.iter().filter(|row| row.level == stage) {
-            match &row.result {
-                Ok(p) => statusln!("{indent}{:<width$}  p = {p:.0e}", row.name),
-                Err(why) => statusln!("{indent}{:<width$}  {why}", row.name),
-            }
-        }
+        Err(e) => Row::not_run(name, format!("skipped: {e}"), entry),
     }
 }
 
@@ -612,27 +670,6 @@ fn print_summary(rows: &[Row], level: Level, alpha: f64) {
 fn extend(entry: &mut Value, fields: Value) {
     if let (Some(entry), Value::Object(fields)) = (entry.as_object_mut(), fields) {
         entry.extend(fields);
-    }
-}
-
-fn lowercase_first(name: &str) -> String {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// Reports a test's p-value against the corrected alpha; returns whether autotest stops.
-fn report_p_value(p_value: f64, corrected_alpha: f64) -> bool {
-    if p_value < corrected_alpha {
-        statusln!("Early stopping: p-value {p_value:.0e} < corrected alpha {corrected_alpha:.0e}");
-        true
-    } else {
-        statusln!(
-            "p-value: {p_value:.0e} >= corrected alpha {corrected_alpha:.0e} (not significant)"
-        );
-        false
     }
 }
 
@@ -898,8 +935,7 @@ mod tests {
             rows.iter().all(|row| row.result.is_ok()),
             "a test did not run"
         );
-        assert_eq!(rows[8].level, Level::Quick);
-        assert_eq!(rows[9].level, Level::Medium);
+        assert_eq!(rows[8].json["level"], "quick");
         assert_eq!(rows[9].json["level"], "medium");
         assert_eq!(rows[9].json["test"], "pair-difference");
     }
@@ -936,6 +972,24 @@ mod tests {
         assert!(rows[0].result.is_ok());
         assert!(rows[1..].iter().all(|row| row.result.is_err()));
         assert_eq!(rows.len(), 9);
+    }
+
+    #[test]
+    fn test_autotest_run_all_runs_every_test() {
+        let raw: Vec<u8> = (0..1u128 << 14).flat_map(|i| i.to_be_bytes()).collect();
+        let (rejected, rows) = run(&autotest_args(&["--run-all"]), &raw);
+        assert!(rejected);
+        assert_eq!(rows.len(), 9);
+        assert!(
+            rows.iter().all(|row| row.result.is_ok()),
+            "a test did not run"
+        );
+        // A counter fails the histogram searches and the pair-difference tests at least.
+        let rejecting = rows
+            .iter()
+            .filter(|row| row.p_value().unwrap() < 1e-4 / 9.0)
+            .count();
+        assert!(rejecting >= 7, "only {rejecting} tests reject a counter");
     }
 
     #[test]

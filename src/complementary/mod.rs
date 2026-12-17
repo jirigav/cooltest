@@ -19,8 +19,10 @@ mod linear_complexity;
 mod pair_difference;
 mod stats;
 
-use crate::common::{load_data, parse_block_size, statusln, Common, Res};
-use crate::results::{command_json, print_verdict, write_json};
+use crate::common::{
+    detailln, is_detailed, load_data, new_spinner, parse_block_size, statusln, Common, Res,
+};
+use crate::results::{command_json, fmt_duration, fmt_size, p_is, print_verdict, write_json};
 use clap::Subcommand;
 pub(crate) use pair_difference::Pairing;
 use serde::Serialize;
@@ -37,6 +39,16 @@ pub(crate) enum ComplementaryTest {
     LinearComplexity { length: usize },
     #[serde(rename = "collision")]
     Collision { width: usize },
+}
+
+impl ComplementaryTest {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            ComplementaryTest::PairDifference { .. } => "Pair-difference test",
+            ComplementaryTest::LinearComplexity { .. } => "Linear-complexity test",
+            ComplementaryTest::Collision { .. } => "Collision test",
+        }
+    }
 }
 
 /// Default number of bits of each lane in the linear-complexity test.
@@ -240,14 +252,24 @@ pub(crate) fn complementary(command: &ComplementaryCommand) -> Res<bool> {
     let (test, block) = command.test();
     let data = load_data(common.file())?;
     let start = Instant::now();
-    let outcome = run_test(&data, block.unwrap_or(8), test, common.threads)?;
-    statusln!("{} finished in {:?}", outcome.title, start.elapsed());
+    let spinner = new_spinner(test.title());
+    let outcome = run_test(&data, block.unwrap_or(8), test, common.threads);
+    spinner.finish_and_clear();
+    let outcome = outcome?;
 
     let rejected = outcome.p_value < common.alpha;
-    statusln!("{}", "-".repeat(80));
-    statusln!("RESULTS ({}):\n", outcome.title);
-    print_outcome(&outcome);
-    print_verdict(outcome.p_value, common.alpha);
+    statusln!(
+        "{} of {} ({}):",
+        outcome.title,
+        common.file(),
+        fmt_size(data.len())
+    );
+    for line in outcome_lines(&outcome, is_detailed()) {
+        statusln!("{}", format!("  {line}").trim_end());
+    }
+    detailln!("  The test took {}.", fmt_duration(start.elapsed()));
+    statusln!();
+    print_verdict(outcome.p_value, common.alpha, false);
 
     let mut args = json!(common);
     if let Some(block) = block {
@@ -265,26 +287,31 @@ pub(crate) fn complementary(command: &ComplementaryCommand) -> Res<bool> {
     Ok(rejected)
 }
 
-/// Prints what the test looked at, its statistics and its p-value.
-pub(crate) fn print_outcome(outcome: &Outcome) {
-    for line in &outcome.setup {
-        statusln!("{line}");
-    }
-    statusln!();
-    let width = outcome
+/// What the test looked at, a blank line, its statistics and, when it has several or
+/// `combination` is set, how they form its p-value.
+pub(crate) fn outcome_lines(outcome: &Outcome, combination: bool) -> Vec<String> {
+    let mut lines = outcome.setup.clone();
+    lines.push(String::new());
+    let name_width = outcome
         .statistics
         .iter()
         .map(|s| s.name.len())
         .max()
         .unwrap_or(0);
-    for s in &outcome.statistics {
-        statusln!(
-            "{:<width$}  p = {:<8.1e} {}",
-            s.name,
-            s.p_value,
-            s.description
-        );
+    let p_values: Vec<String> = outcome.statistics.iter().map(|s| p_is(s.p_value)).collect();
+    let p_width = p_values.iter().map(|p| p.len()).max().unwrap_or(0);
+    for (s, p) in outcome.statistics.iter().zip(&p_values) {
+        lines.push(format!(
+            "{:<name_width$}  {p:<p_width$}  {}",
+            s.name, s.description
+        ));
     }
-    statusln!();
-    statusln!("P-value: {:.0e} ({})", outcome.p_value, outcome.combination);
+    if combination || outcome.statistics.len() > 1 {
+        lines.push(format!(
+            "The p-value is {}: {}.",
+            outcome.combination,
+            p_is(outcome.p_value)
+        ));
+    }
+    lines
 }

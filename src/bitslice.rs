@@ -136,7 +136,7 @@ pub(crate) fn transform_tiled(blocks: Blocks, tile_words: usize) -> Data {
     // Input position of the first block of every tile.
     let starts = blocks.every(tile_words * 64);
 
-    let pb = new_progress_bar(n_tiles as u64, "Transforming data");
+    let pb = new_progress_bar(n_tiles as u64, "Preparing the data");
     words
         .par_chunks_mut(block_size * tile_words)
         .enumerate()

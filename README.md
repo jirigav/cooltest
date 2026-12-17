@@ -48,7 +48,7 @@ Replace `<file>` with the path to the binary file you wish to test. This runs au
 1. A histogram search for each of several block sizes: 8, then 128, 256 and 512 bits by default, with a histogram width chosen for each.
 2. The three [complementary tests](#complementary-tests).
 
-The significance level (`-a`, default 0.0001) is divided between all of these tests. Autotest prints each test's p-value and one verdict, and stops at the first test that rejects the randomness hypothesis.
+The significance level (`-a`, default 0.0001) is divided between all of these tests. Autotest prints each test's p-value as the test ends, then one verdict. It stops at the first test that rejects the randomness hypothesis; `--run-all` runs every test and marks each one that rejects.
 
 `--level` sets how many tests autotest runs:
 
@@ -74,6 +74,7 @@ Options can go before or after the file. These work with every command:
 - `-t N`: run on N threads (default 1). The result does not depend on N.
 - `-j <path>`: also write the result as JSON.
 - `-q`: print nothing.
+- `--detailed`: also print how each test ran (the blocks it used, the distinguisher it found or each statistic it computed, and its time) and every row of a histogram.
 
 `cooltest --help` and `cooltest <command> --help` list all options. For autotest, `-b` sets the smallest block size of the ladder; setting it to the output size of the tested function can improve the results.
 
@@ -171,39 +172,40 @@ workflow:
 
 ## Distinguisher
 
-CoolTest iterates througg small subsets of bit positions (e.g., `x3`, `x7`) within each data block and builds a Boolean function over those bits. If statistic of outputs of the function on tested blocks is significantly different from the one expected for random data, the function distinguishes the data from random and is called **distinguisher**.
+CoolTest iterates through small subsets of bit positions (e.g., `x3`, `x7`) within each data block and builds a Boolean function over those bits. If statistic of outputs of the function on tested blocks is significantly different from the one expected for random data, the function distinguishes the data from random and is called **distinguisher**.
 
-The distinguisher is reported in the output as, for example:
-```
-Distinguisher: Histogram { bits: [3, 7], sorted indices: [0, 2, 1, 3], best_division: 2, z_score: 5.12 }
-```
+The output shows the distinguisher as a histogram of the tested blocks, followed by:
 
-- **bits**: the bit positions selected from each block (e.g., bit 3 and bit 7).
-- **z_score**: how far the observed distribution deviates from the expected uniform distribution, in standard deviations. Larger absolute values indicate stronger evidence of non-randomness.
+- **Z-score**: how far the observed distribution deviates from the expected uniform distribution, in standard deviations. Larger absolute values indicate stronger evidence of non-randomness.
+- **P-value**: see below.
+
+`-j` saves the distinguisher under the `dis` key of the JSON output (its `bits`, the bit positions selected from each block, among them), for `cooltest evaluate-distinguisher`.
 
 ## Histogram output
 
-The histogram in the results visualizes how often each combination of the selected bit values appears in the testing data. For example, with 2 selected bits there are 4 possible combinations (`00`, `01`, `10`, `11`):
+The histogram in the results visualizes how often each combination of the selected bit values appears in the testing data. For example, with 2 selected bits there are 4 possible combinations, here for `cooltest search -b 64 -k 2 data/biased.bin` from the [examples](examples/):
 
 ```
-x3 x7 | [00] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x3 x7 | [10] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
+x0 x3                                                                vs expected
+ 0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +5.1%
+ 1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +4.8%
 ————————————————————————————————————————————————————————————————————————————————
-x3 x7 | [01] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x3 x7 | [11] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
+ 1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎        -4.9%
+ 0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎        -5.0%
 ```
 
-- Each row shows a specific bit-value combination (e.g., `[10]` means bit 3 = 1, bit 7 = 0) and a bar (`∎`) proportional to its frequency.
+- Each row shows a specific bit-value combination under the names of the bits (e.g., `1  0` means bit 0 = 1, bit 3 = 0), a bar (`∎`) proportional to its frequency, and how much more or less often than expected the combination occurs.
 - The rows are sorted by frequency (most frequent first).
 - The **separator line** (`———`) divides the histogram into two groups. The distinguisher Boolean function returns **1** for combinations above the separator and **0** for those below. CoolTest chooses this split to maximize the statistical deviation from uniformity.
+- A histogram of more than 16 combinations (`k` above 4) shows only its first and last six rows, unless `--detailed` is given.
 
 ## P-value and decision
 
-- **P-value**: the probability of observing such a deviation (or more extreme) if the data were truly random. Very small p-values indicate non-randomness. Without a split (`--split none`, and `--split default` for `k` up to 4) the printed p-value already includes the correction for the search.
+- **P-value**: the probability of observing such a deviation (or more extreme) if the data were truly random. Very small p-values indicate non-randomness; `p < 1e-300` is one too small for a 64-bit floating-point number. Without a split (`--split none`, and `--split default` for `k` up to 4) the printed p-value already includes the correction for the search.
 - **Autotest** compares the smallest p-value of its tests with alpha divided by the number of tests (Bonferroni correction), so its verdict accounts for having run all of them.
 - **Alpha** (significance level, default 0.0001): the threshold for rejecting the randomness hypothesis.
-  - If **p-value ≥ alpha**: CoolTest could not find statistically significant non-randomness.
-  - If **p-value < alpha**: the randomness hypothesis is rejected — the data is considered non-random.
+  - If **p-value ≥ alpha**: CoolTest could not find statistically significant non-randomness, and the last line reads `Result: no significant non-randomness found`.
+  - If **p-value < alpha**: the randomness hypothesis is rejected — the data is considered non-random, and the last line reads `Result: NOT RANDOM`.
 
 
 # License

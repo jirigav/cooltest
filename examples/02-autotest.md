@@ -12,66 +12,46 @@ whose structure you do not know, so it tries several things:
    16 bits up.
 
 It divides alpha by the number of tests it plans (Bonferroni correction), and it
-stops at the first test that rejects.
+stops at the first test that rejects, unless `--run-all` asks it to run every
+test.
 
 ```
 $ cooltest data/lcg.bin
 ```
 
 ```
---split default uses none for k <= 4 and golden for larger k.
-Running 4 histogram searches and 5 complementary tests, significance level adjusted from 1e-4 to 1e-5
+Autotest of data/lcg.bin (8.0 MB), level quick: 9 tests at alpha 1e-4 / 9 = 1.1e-5 each.
 
-Testing block size 8; k = 8 (golden split) ...
-Block size 8, 8000000 blocks.
-Golden-ratio split: 4000001 blocks for the search, 3999999 for the test.
-Searching for distinguisher...
-Distinguisher: Histogram { bits: [0, 1, 2, 3, 4, 5, 6, 7], ... }
-p-value: 9e-1 >= corrected alpha 1e-5 (not significant)
+  Histogram search, block size 8, k = 8               p = 0.9
+  Histogram search, block size 128, k = 3             p < 1e-300   NOT RANDOM
 
-Testing block size 128; k = 3 (no split, p-value corrected for 74501504 functions) ...
-Block size 128, 500000 blocks.
-Searching for distinguisher...
-Distinguisher: Histogram { bits: [6, 7, 38], sorted indices: [0, 1, 2, 3, 4, 5, 6, 7], best_division: 1, z_score: 1870.8286933869708 }
-Early stopping: p-value 0e0 < corrected alpha 1e-5
+Stopped at the first rejection, after 2 of 9 tests, in 0.63 s; --run-all runs every test.
 
-Finished in 1.496085508s (2 tests run)
---------------------------------------------------------------------------------
-RESULTS:
+Most significant: Histogram search, block size 128, k = 3
 
-Smallest p-value: Histogram search, block size 128, k = 3
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
 
-x6 x7 x38 | [000] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
+x6 x7 x38                                                            vs expected
+ 0  0   0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +700.0%
 ————————————————————————————————————————————————————————————————————————————————
-x6 x7 x38 | [100] |
-x6 x7 x38 | [010] |
-x6 x7 x38 | [110] |
-x6 x7 x38 | [001] |
-x6 x7 x38 | [101] |
-x6 x7 x38 | [011] |
-x6 x7 x38 | [111] |
+ 1  0   0 |                                                              -100.0%
+ 0  1   0 |                                                              -100.0%
+ 1  1   0 |                                                              -100.0%
+ 0  0   1 |                                                              -100.0%
+ 1  0   1 |                                                              -100.0%
+ 0  1   1 |                                                              -100.0%
+ 1  1   1 |                                                              -100.0%
 
 Z-score: 1870.8286933869708
-P-value: 0e0
-(Bonferroni-corrected for 74501504 functions of up to 3 bits, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
+P-value: < 1e-300
+(Bonferroni-corrected for 74501504 functions of up to 3 bits, since the distinguisher was chosen on the same data; uncorrected p-value < 1e-300)
 
-All tests (alpha 1e-4 divided by 9 tests):
-  Histogram search, block size 8, k = 8               p = 9e-1
-  Histogram search, block size 128, k = 3             p = 0e0
-  Histogram search, block size 256, k = 2             not run
-  Histogram search, block size 512, k = 2             not run
-  Pair-difference test, block size 128, 32-bit lanes  not run
-  Pair-difference test, block size 256, 32-bit lanes  not run
-  Pair-difference test, block size 512, 32-bit lanes  not run
-  Collision test, 32-bit values                       not run
-  Linear-complexity test, block size 128              not run
-
-As the p-value < alpha 1e-5, the randomness hypothesis is REJECTED.
-= Data is not random.
+Result: NOT RANDOM (p < 1e-300 < alpha 1.1e-5).
 ```
 
-Every single block falls into bin `[000]` and the other seven bins are empty:
-bits 6, 7 and 38 are always zero. That is the well-known weakness of an LCG with
+Every single block falls into the bin where x6, x7 and x38 are all 0, eight
+times as many as expected, and the other seven bins are empty: bits 6, 7 and 38
+are always zero. That is the well-known weakness of an LCG with
 a power-of-two modulus, whose low-order bits cycle with very short periods.
 
 Note that block size 8 did **not** reject. A byte histogram cannot see a pattern
@@ -119,19 +99,21 @@ $ cooltest data/parity.bin
 ```
 
 ```
-All tests (alpha 1e-4 divided by 9 tests):
-  Histogram search, block size 8, k = 8               p = 5e-2
-  Histogram search, block size 128, k = 3             p = 1e0
-  Histogram search, block size 256, k = 2             p = 9e-1
-  Histogram search, block size 512, k = 2             p = 4e-1
-  Pair-difference test, block size 128, 32-bit lanes  p = 9e-2
-  Pair-difference test, block size 256, 32-bit lanes  p = 1e0
-  Pair-difference test, block size 512, 32-bit lanes  p = 1e0
-  Collision test, 32-bit values                       p = 8e-1
-  Linear-complexity test, block size 128              p = 1e0
+Autotest of data/parity.bin (8.0 MB), level quick: 9 tests at alpha 1e-4 / 9 = 1.1e-5 each.
 
-As the p-value >= alpha 1e-5, the randomness hypothesis cannot be rejected.
-= CoolTest could not find statistically significant non-randomness.
+  Histogram search, block size 8, k = 8               p = 0.047
+  Histogram search, block size 128, k = 3             p = 1
+  Histogram search, block size 256, k = 2             p = 0.92
+  Histogram search, block size 512, k = 2             p = 0.36
+  Pair-difference test, block size 128, 32-bit lanes  p = 0.09
+  Pair-difference test, block size 256, 32-bit lanes  p = 1
+  Pair-difference test, block size 512, 32-bit lanes  p = 1
+  Collision test, 32-bit values                       p = 0.81
+  Linear-complexity test, block size 128              p = 1
+
+Ran all 9 tests in 4.58 s.
+
+Result: no significant non-randomness found (smallest p = 0.047 >= alpha 1.1e-5).
 ```
 
 `medium` rejects it:
@@ -141,64 +123,67 @@ $ cooltest --level medium -t 4 data/parity.bin
 ```
 
 ```
-Testing block size 32; k = 5 (golden split) ...
-Block size 32, 2000000 blocks.
-Golden-ratio split: 999999 blocks for the search, 1000001 for the test.
-Searching for distinguisher...
-Distinguisher: Histogram { bits: [0, 3, 11, 19, 27], ... }
-Early stopping: p-value 2e-91 < corrected alpha 3e-6
-...
-All tests (alpha 1e-4 divided by 40 tests):
-  Quick:
-    Histogram search, block size 8, k = 8                           p = 5e-2
-    Histogram search, block size 128, k = 3                         p = 1e0
-    Histogram search, block size 256, k = 2                         p = 9e-1
-    Histogram search, block size 512, k = 2                         p = 4e-1
-    Pair-difference test, block size 128, 32-bit lanes              p = 9e-2
-    Pair-difference test, block size 256, 32-bit lanes              p = 1e0
-    Pair-difference test, block size 512, 32-bit lanes              p = 1e0
-    Collision test, 32-bit values                                   p = 8e-1
-    Linear-complexity test, block size 128                          p = 1e0
-  Added by medium:
-    Pair-difference test, block size 16, 8-bit lanes                p = 7e-1
-    Pair-difference test, block size 32, 16-bit lanes               p = 1e0
-    Pair-difference test, block size 64, 32-bit lanes               p = 3e-1
-    Pair-difference test, block size 320, 32-bit lanes              p = 1e0
-    Pair-difference test, block size 384, 32-bit lanes              p = 1e0
-    Pair-difference test, block size 448, 32-bit lanes              p = 8e-1
-    Pair-difference test, consecutive 8-bit blocks, 8-bit lanes     p = 5e-1
-    Pair-difference test, consecutive 16-bit blocks, 16-bit lanes   p = 1e0
-    Pair-difference test, consecutive 32-bit blocks, 32-bit lanes   p = 1e-1
-    Pair-difference test, consecutive 64-bit blocks, 32-bit lanes   p = 3e-1
-    Pair-difference test, consecutive 128-bit blocks, 32-bit lanes  p = 1e0
-    Pair-difference test, consecutive 256-bit blocks, 32-bit lanes  p = 7e-1
-    Pair-difference test, consecutive 320-bit blocks, 32-bit lanes  p = 1e0
-    Pair-difference test, consecutive 384-bit blocks, 32-bit lanes  p = 1e0
-    Pair-difference test, consecutive 448-bit blocks, 32-bit lanes  p = 9e-1
-    Pair-difference test, consecutive 512-bit blocks, 32-bit lanes  p = 1e0
-    Collision test, 64-bit values                                   p = 1e0
-    Linear-complexity test, block size 128, 1000000-bit lanes       p = 1e0
-    Histogram search, block size 16, k = 3                          p = 5e-1
-    Histogram search, block size 32, k = 3                          p = 1e0
-    Histogram search, block size 16, k = 8                          p = 1e-2
-    Histogram search, block size 64, k = 3                          p = 1e0
-    Histogram search, block size 32, k = 5                          p = 2e-91
-    Histogram search, block size 64, k = 4                          not run
-    Histogram search, block size 256, k = 3                         not run
-    Histogram search, block size 320, k = 3                         not run
-    Histogram search, block size 384, k = 3                         not run
-    Histogram search, block size 448, k = 3                         not run
-    Histogram search, block size 512, k = 3                         not run
-    Histogram search, block size 128, k = 4                         not run
-    Histogram search, block size 256, k = 4                         not run
+Autotest of data/parity.bin (8.0 MB), level medium: 40 tests at alpha 1e-4 / 40 = 2.5e-6 each.
 
-As the p-value < alpha 3e-6, the randomness hypothesis is REJECTED.
-= Data is not random.
+Tests of quick:
+  ...
+
+Added by medium:
+  Pair-difference test, block size 16, 8-bit lanes                p = 0.7
+  Pair-difference test, block size 32, 16-bit lanes               p = 1
+  Pair-difference test, block size 64, 32-bit lanes               p = 0.28
+  Pair-difference test, block size 320, 32-bit lanes              p = 1
+  Pair-difference test, block size 384, 32-bit lanes              p = 1
+  Pair-difference test, block size 448, 32-bit lanes              p = 0.82
+  Pair-difference test, consecutive 8-bit blocks, 8-bit lanes     p = 0.54
+  Pair-difference test, consecutive 16-bit blocks, 16-bit lanes   p = 1
+  Pair-difference test, consecutive 32-bit blocks, 32-bit lanes   p = 0.12
+  Pair-difference test, consecutive 64-bit blocks, 32-bit lanes   p = 0.34
+  Pair-difference test, consecutive 128-bit blocks, 32-bit lanes  p = 1
+  Pair-difference test, consecutive 256-bit blocks, 32-bit lanes  p = 0.66
+  Pair-difference test, consecutive 320-bit blocks, 32-bit lanes  p = 1
+  Pair-difference test, consecutive 384-bit blocks, 32-bit lanes  p = 1
+  Pair-difference test, consecutive 448-bit blocks, 32-bit lanes  p = 0.87
+  Pair-difference test, consecutive 512-bit blocks, 32-bit lanes  p = 1
+  Collision test, 64-bit values                                   p = 1
+  Linear-complexity test, block size 128, 1000000-bit lanes       p = 1
+  Histogram search, block size 16, k = 3                          p = 0.49
+  Histogram search, block size 32, k = 3                          p = 1
+  Histogram search, block size 16, k = 8                          p = 0.012
+  Histogram search, block size 64, k = 3                          p = 1
+  Histogram search, block size 32, k = 5                          p = 1.9e-91  NOT RANDOM
+
+Stopped at the first rejection, after 32 of 40 tests, in 25.2 s; --run-all runs every test.
+
+Most significant: Histogram search, block size 32, k = 5
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x0 x3 x11 x19 x27                                                    vs expected
+ 1  0   1   1   0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +0.9%
+ 0  0   1   0   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +2.4%
+ 1  1   0   0   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +1.8%
+ 1  0   0   1   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +1.7%
+ 1  0   1   0   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +1.8%
+ 0  1   1   1   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +2.2%
+... 20 more values, the separator among them (--detailed shows all) ...
+ 1  1   0   1   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎    -2.0%
+ 0  0   1   1   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎    -1.5%
+ 1  1   1   0   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎    -2.0%
+ 0  0   1   0   0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎    -1.9%
+ 1  0   1   1   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎    -2.2%
+ 0  1   1   0   1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎     -2.7%
+
+Z-score: 20.24698987650759
+P-value: 1.9e-91
+
+Result: NOT RANDOM (p = 1.9e-91 < alpha 2.5e-6).
 ```
 
 The first search with more than 3 bits, `k = 5` on 32-bit blocks, finds the
 four bits, with bit 0 along unused, and rejects after 25 seconds on 4 threads.
-The searches after it do not run.
+The 16 rows above the separator are those in which x3, x11, x19 and x27 have
+even parity; `--detailed` shows all 32 rows. The searches after it do not run.
 
 ## What the options change
 
@@ -229,7 +214,9 @@ would otherwise be tempted to try settings by hand until something rejects.
 
 The price is a smaller alpha for each test: 0.0001 / 9 here. Stopping early
 only makes the correction more conservative. A test that did not run never had
-the chance to reject.
+the chance to reject. With `--run-all` every test runs and each one that
+rejects is marked, which shows every kind of structure the data have, at the
+same corrected alpha.
 
 ---
 

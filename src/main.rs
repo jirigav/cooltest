@@ -13,11 +13,11 @@ use autotest::autotest;
 use bottomup::Histogram;
 use clap::Parser;
 use common::{
-    load_data, set_quiet, statusln, warn_if_underpowered, whole_blocks, Cli, Command, EvaluateArgs,
-    Res, SearchArgs, SplitArgs,
+    detailln, load_data, set_output, statusln, underpowered, whole_blocks, Cli, Command,
+    EvaluateArgs, Res, SearchArgs, SplitArgs,
 };
 use complementary::complementary;
-use results::{describe_count, report_histogram};
+use results::{describe_split, fmt_duration, fmt_size, report_histogram};
 use split::{ln_correction, split_blocks, Blocks, Split, DEFAULT_NO_SPLIT_MAX_K};
 use std::fs;
 use std::time::Instant;
@@ -25,13 +25,10 @@ use std::time::Instant;
 /// Notes about settings that have no effect, and about a block size that makes the search slow.
 fn check_settings(block: usize, split: &SplitArgs) {
     if split.seed != 0 && split.split != Split::Random {
-        statusln!("--seed only affects --split random.");
+        statusln!("Note: --seed only affects --split random.");
     }
     if block > 600 {
-        statusln!(
-            "With block size {block}, the computation can take long time, consider using smaller \
-             block size."
-        );
+        statusln!("Note: with block size {block}, the search can take a long time.");
     }
 }
 
@@ -46,33 +43,33 @@ fn search(args: &SearchArgs) -> Res<bool> {
         .into());
     }
     check_settings(args.block, &args.split);
-    let data = load_data(args.common.file())?;
+    let file = args.common.file();
+    let data = load_data(file)?;
     let split = args.split.split.resolve(args.k);
-    if args.split.split == Split::Default && split != Split::None {
-        statusln!(
-            "--split default uses {} for k > {DEFAULT_NO_SPLIT_MAX_K}.",
-            split.name()
-        );
-    }
     let halves = split_blocks(&data, args.block, split, args.split.seed)?;
     let ln_corr = ln_correction(split, args.block, args.k);
-    if split == Split::None {
-        let why = if args.split.split == Split::Default {
-            format!(" (--split default for k <= {DEFAULT_NO_SPLIT_MAX_K})")
-        } else {
-            String::new()
-        };
-        statusln!(
-            "No split{why}: the search and the test use all blocks; the p-value is corrected for \
-             {} candidate functions.",
-            describe_count(ln_corr)
+    statusln!(
+        "Histogram search of {file} ({}), {}-bit blocks, k = {}:",
+        fmt_size(data.len()),
+        args.block,
+        args.k
+    );
+    statusln!(
+        "  {}.",
+        describe_split(&halves, split, args.split.seed, ln_corr)
+    );
+    if args.split.split == Split::Default {
+        detailln!(
+            "  --split default: no split for k up to {DEFAULT_NO_SPLIT_MAX_K}, golden above."
         );
     }
-    warn_if_underpowered(halves.test().len(), args.common.alpha, args.k, ln_corr);
+    if let Some(warning) = underpowered(halves.test().len(), args.common.alpha, args.k, ln_corr) {
+        statusln!("  {warning}");
+    }
 
     let start = Instant::now();
     let hist = bottomup(halves.search(), args.k, args.common.threads)?;
-    statusln!("Search for distinguisher finished in {:?}", start.elapsed());
+    detailln!("  The search took {}.", fmt_duration(start.elapsed()));
 
     report_histogram(
         "search",
@@ -106,13 +103,23 @@ fn read_distinguisher(path: &str) -> Res<Histogram> {
 /// `cooltest evaluate-distinguisher`: evaluates a saved distinguisher on the whole input.
 fn evaluate_distinguisher(args: &EvaluateArgs) -> Res<bool> {
     let hist = read_distinguisher(&args.distinguisher)?;
-    let data = load_data(args.common.file())?;
+    let file = args.common.file();
+    let data = load_data(file)?;
     let testing = Blocks::all(whole_blocks(&data, hist.block_size)?, hist.block_size);
-    warn_if_underpowered(testing.len(), args.common.alpha, hist.bits.len(), 0.0);
     statusln!(
-        "The whole input file is used for evaluation. The p-value is only valid if this file is \
-         disjoint from the data the distinguisher was trained on."
+        "Distinguisher of {} on {file} ({}): {} blocks of {} bits.",
+        args.distinguisher,
+        fmt_size(data.len()),
+        testing.len(),
+        hist.block_size
     );
+    statusln!(
+        "  The p-value is valid only if this file is disjoint from the data the distinguisher was \
+         found on."
+    );
+    if let Some(warning) = underpowered(testing.len(), args.common.alpha, hist.bits.len(), 0.0) {
+        statusln!("  {warning}");
+    }
     report_histogram(
         "evaluate-distinguisher",
         args,
@@ -138,7 +145,7 @@ fn run(cli: &Cli) -> Res<bool> {
 
 fn main() {
     let cli = Cli::parse();
-    set_quiet(cli.common().quiet);
+    set_output(cli.common().quiet, cli.common().detailed);
 
     match run(&cli) {
         Ok(rejected) => {

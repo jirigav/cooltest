@@ -7,6 +7,8 @@ use serde::Serialize;
 use std::error::Error;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 #[cfg(not(feature = "scipy"))]
 use binomtest::*;
@@ -17,26 +19,24 @@ use pyo3::prelude::*;
 pub(crate) type Res<T> = Result<T, Box<dyn Error>>;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
+static DETAILED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn set_quiet(quiet: bool) {
+/// Sets how much is printed: nothing with `quiet`, more with `detailed`.
+pub(crate) fn set_output(quiet: bool, detailed: bool) {
     QUIET.store(quiet, Ordering::Relaxed);
+    DETAILED.store(detailed && !quiet, Ordering::Relaxed);
 }
 
 pub(crate) fn is_quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 
-/// Prints progress and status information to stdout
-/// Suppressed entirely by `--quiet`.
-macro_rules! status {
-    ($($arg:tt)*) => {
-        if !$crate::common::is_quiet() {
-            print!($($arg)*);
-        }
-    };
+/// Whether `--detailed` was given (and not `--quiet`).
+pub(crate) fn is_detailed() -> bool {
+    DETAILED.load(Ordering::Relaxed)
 }
-pub(crate) use status;
 
+/// Prints a line to stdout, unless `--quiet`.
 macro_rules! statusln {
     ($($arg:tt)*) => {
         if !$crate::common::is_quiet() {
@@ -45,6 +45,16 @@ macro_rules! statusln {
     };
 }
 pub(crate) use statusln;
+
+/// Prints a line to stdout only with `--detailed`.
+macro_rules! detailln {
+    ($($arg:tt)*) => {
+        if $crate::common::is_detailed() {
+            println!($($arg)*);
+        }
+    };
+}
+pub(crate) use detailln;
 
 /// CoolTest tests whether the data in a file look random.
 ///
@@ -128,6 +138,11 @@ pub(crate) struct Common {
     /// Print nothing; only the exit code reports the result.
     #[arg(short, long)]
     pub(crate) quiet: bool,
+
+    /// Also print how each test ran: the blocks it used, the distinguisher it found or every
+    /// statistic it computed, and its time; and every row of a histogram.
+    #[arg(long, conflicts_with = "quiet")]
+    pub(crate) detailed: bool,
 }
 
 impl Common {
@@ -170,6 +185,11 @@ pub(crate) struct AutotestArgs {
     /// tests.
     #[arg(long)]
     pub(crate) no_complementary: bool,
+
+    /// Run every test, even after one rejects the randomness hypothesis. Without it, autotest
+    /// stops at the first rejection.
+    #[arg(long)]
+    pub(crate) run_all: bool,
 
     /// Not an option of autotest, which chooses k for each block size; accepted only to point
     /// to `cooltest search`.
@@ -273,10 +293,7 @@ pub(crate) fn bit_value_in_block(bit: usize, block: &[u8]) -> bool {
 }
 
 pub(crate) fn load_data(path: &str) -> Res<Vec<u8>> {
-    statusln!("Loading data from {path}...");
-    let data = fs::read(path).map_err(|e| format!("failed to read '{path}': {e}"))?;
-    statusln!("Data loaded, {} bytes.", data.len());
-    Ok(data)
+    fs::read(path).map_err(|e| format!("failed to read '{path}': {e}").into())
 }
 
 /// Truncates `raw` to a whole number of blocks; `split_blocks` divides them.
@@ -290,10 +307,6 @@ pub(crate) fn whole_blocks(raw: &[u8], block_size: usize) -> Res<&[u8]> {
         )
         .into());
     }
-    if !raw.len().is_multiple_of(block_bytes) {
-        statusln!("Data are not aligned with block size, dropping last block!");
-    }
-    statusln!("Block size {block_size}, {n_blocks} blocks.");
     Ok(&raw[..n_blocks * block_bytes])
 }
 
@@ -307,31 +320,63 @@ pub(crate) fn min_blocks_for_alpha(alpha: f64, k: usize, ln_factor: f64) -> usiz
     (((1.0 / alpha).ln() + ln_factor) / (k as f64 * std::f64::consts::LN_2)).ceil() as usize
 }
 
-pub(crate) fn warn_if_underpowered(testing_blocks: usize, alpha: f64, k: usize, ln_factor: f64) {
+/// A warning when `testing_blocks` are too few for any p-value below `alpha`.
+pub(crate) fn underpowered(
+    testing_blocks: usize,
+    alpha: f64,
+    k: usize,
+    ln_factor: f64,
+) -> Option<String> {
     let needed = min_blocks_for_alpha(alpha, k, ln_factor);
-    if testing_blocks < needed {
-        statusln!(
-            "WARNING: only {testing_blocks} testing blocks. At alpha = {alpha:.0e} the randomness \
-             hypothesis cannot be rejected with fewer than {needed} blocks, no matter what the \
-             data look like."
-        );
-    }
+    (testing_blocks < needed).then(|| {
+        format!(
+            "Warning: only {testing_blocks} blocks to test on; with fewer than {needed}, no \
+             p-value can be below alpha, whatever the data."
+        )
+    })
 }
 
-pub(crate) fn new_progress_bar(total: u64, prefix: &str) -> ProgressBar {
+/// What runs now, to name in the progress bars; empty outside autotest.
+static PROGRESS_LABEL: Mutex<String> = Mutex::new(String::new());
+
+/// Sets what the progress bars name before what they show.
+pub(crate) fn set_progress_label(label: &str) {
+    *PROGRESS_LABEL.lock().unwrap() = label.to_string();
+}
+
+/// A progress bar on stderr, shown only on a terminal and never with `--quiet`. It names
+/// `what` it shows the progress of, after the label of [`set_progress_label`]; the name is cut to
+/// fit the terminal, as a line that wraps would be cleared only in part.
+pub(crate) fn new_progress_bar(total: u64, what: &str) -> ProgressBar {
     if is_quiet() {
         return ProgressBar::hidden();
     }
     let pb = ProgressBar::new(total);
     pb.set_style(
-        ProgressStyle::with_template(
-            "{prefix} [{elapsed_precise}] [{wide_bar:.cyan/blue}] {pos}/{len} ({eta})",
-        )
-        .unwrap()
-        .progress_chars("#>-"),
+        ProgressStyle::with_template("{wide_msg} {bar:20.cyan/blue} {pos}/{len}, {eta} left")
+            .unwrap()
+            .progress_chars("#>-"),
     );
-    pb.set_prefix(prefix.to_string());
+    let label = PROGRESS_LABEL.lock().unwrap();
+    if label.is_empty() {
+        pb.set_message(what.to_string());
+    } else {
+        pb.set_message(format!("{label}: {}", what.to_lowercase()));
+    }
     pb
+}
+
+/// A spinner on stderr naming what runs, for a step without a progress bar. Shown only on a
+/// terminal and never with `--quiet`.
+pub(crate) fn new_spinner(message: &str) -> ProgressBar {
+    if is_quiet() {
+        return ProgressBar::hidden();
+    }
+    let spinner = ProgressBar::new_spinner();
+    spinner.set_style(ProgressStyle::with_template("{wide_msg} {elapsed} {spinner}").unwrap());
+    spinner.set_message(message.to_string());
+    spinner.enable_steady_tick(Duration::from_millis(200));
+    spinner
 }
 
 pub(crate) fn z_score(sample_size: usize, positive: usize, p: f64) -> f64 {
@@ -532,6 +577,17 @@ mod tests {
         assert!(parse(&["complementary", "collision", "data.bin", "-b", "64"]).is_err());
         assert!(parse(&["complementary", "linear-complexity", "data.bin", "-k", "2"]).is_err());
         assert!(parse(&["search", "data.bin", "--no-complementary"]).is_err());
+
+        // --run-all is an option of autotest; --detailed of every command, but not with -q.
+        assert!(parse(&["data.bin", "--run-all"]).unwrap().autotest.run_all);
+        assert!(parse(&["search", "data.bin", "--run-all"]).is_err());
+        assert!(
+            parse(&["search", "--detailed", "data.bin"])
+                .unwrap()
+                .common()
+                .detailed
+        );
+        assert!(parse(&["data.bin", "--detailed", "-q"]).is_err());
     }
 
     #[test]

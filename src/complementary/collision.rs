@@ -153,7 +153,7 @@ pub(crate) fn collision_test(data: &[u8], width: usize) -> Res<Outcome> {
             ),
             p_value,
         }],
-        combination: "the p-value of the collision count",
+        combination: "that of the collision count",
         p_value,
         json: json!({
             "values": n,

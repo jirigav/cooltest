@@ -201,7 +201,7 @@ pub(crate) fn linear_complexity_test(data: &[u8], block: usize, length: usize) -
             ),
             p_value,
         }],
-        combination: "the most extreme lane, corrected for the number of lanes",
+        combination: "that of the most extreme lane, corrected for the number of lanes",
         p_value,
         json: json!({
             "bits-per-lane": n,

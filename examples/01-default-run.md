@@ -14,42 +14,30 @@ $ cooltest data/good.bin
 ```
 
 ```
---------------------------------------------------------------------------------
-RESULTS:
+Autotest of data/good.bin (8.0 MB), level quick: 9 tests at alpha 1e-4 / 9 = 1.1e-5 each.
 
-Smallest p-value: Pair-difference test, block size 256, 32-bit lanes
+  Histogram search, block size 8, k = 8               p = 0.34
+  Histogram search, block size 128, k = 3             p = 0.55
+  Histogram search, block size 256, k = 2             p = 1
+  Histogram search, block size 512, k = 2             p = 0.62
+  Pair-difference test, block size 128, 32-bit lanes  p = 1
+  Pair-difference test, block size 256, 32-bit lanes  p = 0.0032
+  Pair-difference test, block size 512, 32-bit lanes  p = 0.46
+  Collision test, 32-bit values                       p = 0.89
+  Linear-complexity test, block size 128              p = 1
 
-250000 pairs: first against second half of each 256-bit block.
-Difference of each pair: 128 bits in 4 lanes of 32 bits.
+Ran all 9 tests in 4.60 s.
 
-dense             p = 2.9e-1   mean weight of the difference 63.9880 of 128 bits, expected 64 (z = -1.06)
-dense, per lane   p = 8.0e-4   most extreme: lane 2 (bits x64..x95), mean weight 15.9790 of 32 (z = -3.72), corrected for 4 lanes
-sparse            p = 1.0e0    0 lanes of weight <= 2, expected 0.123
-sparse, per lane  p = 1.0e0    most extreme: lane 0 (bits x0..x31), 0 of weight <= 2, expected 0.031, corrected for 4 lanes
-
-P-value: 3e-3 (4 x the smallest of the four (Bonferroni))
-
-All tests (alpha 1e-4 divided by 9 tests):
-  Histogram search, block size 8, k = 8               p = 3e-1
-  Histogram search, block size 128, k = 3             p = 6e-1
-  Histogram search, block size 256, k = 2             p = 1e0
-  Histogram search, block size 512, k = 2             p = 6e-1
-  Pair-difference test, block size 128, 32-bit lanes  p = 1e0
-  Pair-difference test, block size 256, 32-bit lanes  p = 3e-3
-  Pair-difference test, block size 512, 32-bit lanes  p = 5e-1
-  Collision test, 32-bit values                       p = 9e-1
-  Linear-complexity test, block size 128              p = 1e0
-
-As the p-value >= alpha 1e-5, the randomness hypothesis cannot be rejected.
-= CoolTest could not find statistically significant non-randomness.
+Result: no significant non-randomness found (smallest p = 0.0032 >= alpha 1.1e-5).
 ```
 
-`data/good.bin` is the output of SHAKE-128, a cryptographic generator. Every
-test ran, and the smallest of the nine p-values, 0.003, is far above the
-corrected alpha of 0.0001 / 9. Among nine tests of random data, one p-value
-this small is not unusual, which is why it is compared with the corrected
-alpha and not with 0.0001. Autotest shows the test with the smallest p-value in
-detail, and above the results it reports each test as it runs.
+`data/good.bin` is the output of SHAKE-128, a cryptographic generator. Autotest
+prints each test with its p-value as soon as the test ends. All nine ran, and
+the smallest p-value, 0.0032, is far above the alpha of each test, 0.0001 / 9.
+Among nine tests of random data, one p-value this small is not unusual, which is
+why it is compared with the divided alpha and not with 0.0001. With
+`--detailed`, autotest also prints under each test how it ran: the blocks it
+used and the distinguisher it found, or each statistic it computed.
 
 The same command on the biased file:
 
@@ -58,35 +46,43 @@ $ cooltest data/biased.bin
 ```
 
 ```
---------------------------------------------------------------------------------
-RESULTS:
+Autotest of data/biased.bin (8.0 MB), level quick: 9 tests at alpha 1e-4 / 9 = 1.1e-5 each.
 
-Smallest p-value: Histogram search, block size 8, k = 8
+  Histogram search, block size 8, k = 8               p = 2.7e-11  NOT RANDOM
 
-(the histogram of all 256 byte values)
+Stopped at the first rejection, after 1 of 9 tests, in 0.05 s; --run-all runs every test.
+
+Most significant: Histogram search, block size 8, k = 8
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x0 x1 x2 x3 x4 x5 x6 x7                                              vs expected
+ 0  0  0  1  1  1  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +1.4%
+ 0  1  1  1  0  1  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +1.5%
+ 1  0  0  1  0  1  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +0.4%
+ 1  0  0  1  0  0  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -0.2%
+ 1  0  0  1  0  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -0.2%
+ 1  1  0  1  0  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -0.1%
+... 244 more values, the separator among them (--detailed shows all) ...
+ 0  0  0  0  1  0  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -0.7%
+ 0  1  1  0  0  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +0.4%
+ 1  1  0  0  0  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎    -2.0%
+ 0  0  0  0  1  0  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +0.2%
+ 1  0  0  0  0  1  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -0.9%
+ 1  0  0  0  1  1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   -0.5%
 
 Z-score: 6.559309378135834
-P-value: 3e-11
+P-value: 2.7e-11
 
-All tests (alpha 1e-4 divided by 9 tests):
-  Histogram search, block size 8, k = 8               p = 3e-11
-  Histogram search, block size 128, k = 3             not run
-  Histogram search, block size 256, k = 2             not run
-  Histogram search, block size 512, k = 2             not run
-  Pair-difference test, block size 128, 32-bit lanes  not run
-  Pair-difference test, block size 256, 32-bit lanes  not run
-  Pair-difference test, block size 512, 32-bit lanes  not run
-  Collision test, 32-bit values                       not run
-  Linear-complexity test, block size 128              not run
-
-As the p-value < alpha 1e-5, the randomness hypothesis is REJECTED.
-= Data is not random.
+Result: NOT RANDOM (p = 2.7e-11 < alpha 1.1e-5).
 ```
 
 In this file one bit of every 16-byte block is 1 with probability 0.55. The
 first test, a histogram of byte values, already sees it: that bit is set in
-slightly more than half of all bytes. Autotest stops at the first rejection,
-so the other tests did not run.
+slightly more than half of all bytes. Autotest stops at the first rejection, so
+the other tests did not run; `--run-all` runs them all. It then shows the test
+that rejected in detail, here its histogram. With 256 byte values the histogram
+is long, so only its first and last rows are shown.
 
 ## Reading a histogram
 
@@ -100,36 +96,42 @@ $ cooltest search data/biased.bin
 ```
 
 ```
-Distinguisher: Histogram { bits: [0, 1, 3], sorted indices: [7, 4, 6, 5, 2, 0, 1, 3], best_division: 4, z_score: 70.8916974546385 }
-...
-x0 x1 x3 | [111] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x0 x1 x3 | [001] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x0 x1 x3 | [011] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x0 x1 x3 | [101] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
+Histogram search of data/biased.bin (8.0 MB), 128-bit blocks, k = 3:
+  500000 blocks, all searched and tested; p-value corrected for 74501504 functions.
+
+Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):
+
+x0 x1 x3                                                             vs expected
+ 1  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎ +10.2%
+ 0  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎  +10.1%
+ 0  1  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +9.9%
+ 1  0  1 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎   +9.9%
 ————————————————————————————————————————————————————————————————————————————————
-x0 x1 x3 | [010] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x0 x1 x3 | [000] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x0 x1 x3 | [100] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
-x0 x1 x3 | [110] | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎
+ 0  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎              -9.5%
+ 0  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎             -10.0%
+ 1  0  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎             -10.3%
+ 1  1  0 | ∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎∎             -10.3%
 
 Z-score: 70.8916974546385
-P-value: 0e0
-(Bonferroni-corrected for 74501504 functions of up to 3 bits, since the distinguisher was chosen on the same data; uncorrected p-value 0e0)
-As the p-value < alpha 1e-4, the randomness hypothesis is REJECTED.
-= Data is not random.
+P-value: < 1e-300
+(Bonferroni-corrected for 74501504 functions of up to 3 bits, since the distinguisher was chosen on the same data; uncorrected p-value < 1e-300)
+
+Result: NOT RANDOM (p < 1e-300 < alpha 1e-4).
 ```
 
 **How to read it:**
-- **Rows:** the bit values in each row are printed in the order the bits are
-  listed, so `[001]` means x0 = 0, x1 = 0 and x3 = 1.
+- **Rows:** each row is one value of the bits, written under their names, so
+  `0  0  1` means x0 = 0, x1 = 0 and x3 = 1. The bar is the number of blocks
+  with that value, and the percentage at the end how much more or less often
+  than expected the value occurs.
 - **Above the separator:** the four rows are exactly those with x3 = 1, and
-  they are visibly taller than the four with x3 = 0. The bit that was tampered
-  with is x3.
+  they are visibly taller than the four with x3 = 0, each about 10% more
+  frequent than expected. The bit that was tampered with is x3.
 - **Bits 0 and 1:** they carry no bias; with 3-bit histograms the search picks
   the two that happen to fit best alongside x3.
-- **P-value:** 0 (anything below about 10^-308 cannot be represented with
-  64-bit floating-point numbers) indicates a very strong pattern in the data,
-  far too strong for the correction for the search to matter.
+- **P-value:** below 1e-300 (anything below about 10^-308 cannot be represented
+  with 64-bit floating-point numbers) indicates a very strong pattern in the
+  data, far too strong for the correction for the search to matter.
 
 ---
 
