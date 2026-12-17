@@ -1,6 +1,6 @@
 use crate::{
     bottomup::Histogram,
-    common::{is_detailed, p_value, statusln, z_score, Common, Res},
+    common::{is_detailed, p_value, statusln, detailln, z_score, Common, Res},
     split::{bonferroni, Blocks, Halves, Split},
 };
 use serde::Serialize;
@@ -257,7 +257,9 @@ const HISTOGRAM_END_ROWS: usize = 6;
 pub(crate) fn print_histogram(eval: &Evaluation, hist: &Histogram, all_rows: bool) {
     const WIDTH: usize = 80;
     let bins = &eval.bins;
-    statusln!("Histogram(the discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.):\n");
+    statusln!("The test flagged bits: {} as correlated in the {}-bit blocks", hist.bits.iter().map(|bit| format!("x{bit}")).collect::<Vec<_>>().join(", "), hist.block_size);
+    statusln!("Histogram:");
+    detailln!("(The discovered Boolean function returns 1 for values before the separator and 0 for values after the separator.)");
     let names: Vec<String> = hist.bits.iter().map(|bit| format!("x{bit}")).collect();
     let names_line = names.join(" ");
     // Guards the bar scaling: an all-zero histogram would otherwise divide by zero.
@@ -348,7 +350,7 @@ pub(crate) fn print_histogram(eval: &Evaluation, hist: &Histogram, all_rows: boo
         previous = Some(i);
     }
 
-    statusln!("\nZ-score: {}", eval.z_score);
+    detailln!("\nZ-score: {}", eval.z_score);
     statusln!("P-value: {}", p_value_text(eval.p_value));
     if eval.ln_correction > 0.0 {
         statusln!(
