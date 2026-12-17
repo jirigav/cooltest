@@ -94,6 +94,24 @@ def drift(size, block_bytes=16, extra=0.1, seed=4):
     return bytes(data)
 
 
+def parity(size, extra=0.02, seed=5):
+    """SHAKE-128 output in which four bits of each 32-bit word have even parity a little more
+    often than chance: bit 3 of each of its bytes, bits 3, 11, 19 and 27 of a 32-bit block.
+
+    Any three of the four bits are fair and independent, so no histogram of at most 3 bits can
+    see the dependency, and the quick level of autotest passes the file. The 4- and 5-bit
+    histograms of `--level medium` find it. With `extra` = 0.02 the parity is even with
+    probability 0.5 + 0.01.
+    """
+    data = bytearray(hashlib.shake_128(f"cooltest parity {seed}".encode()).digest(size))
+    rng = random.Random(seed)
+    for start in range(0, size - 3, 4):
+        if rng.random() < extra:
+            # Bit 3 of byte 0 (mask 0x10) is flipped when the four bits have odd parity.
+            data[start] ^= (data[start] ^ data[start + 1] ^ data[start + 2] ^ data[start + 3]) & 0x10
+    return bytes(data)
+
+
 GENERATORS = {
     "good.bin": (good, "SHAKE-128 -- expected to pass"),
     "mt.bin": (mt, "Mersenne Twister -- passes the histogram search, fails linear complexity"),
@@ -101,6 +119,7 @@ GENERATORS = {
     "lcg.bin": (lcg, "weak LCG, low bits -- expected to fail"),
     "counter.bin": (counter, "incrementing counter -- expected to fail badly"),
     "drift.bin": (drift, "dependency changes halfway through -- missed by --split contiguous"),
+    "parity.bin": (parity, "4-bit parity slightly biased -- passes quick, fails --level medium"),
 }
 
 

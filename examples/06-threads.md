@@ -23,7 +23,9 @@ finishes in a few hundredths of a second; `-b 256 -k 3` has to search 2.7 millio
 bit triples instead of 32 640 pairs and takes under a second; `-b 256 -k 4`
 covers 174 million 4-bit subsets and takes about a minute on a modern desktop
 (about three minutes on one thread). Memory grows with `k` too: about 300 MB
-for `-b 256 -k 4`, however many threads run.
+for `-b 256 -k 4`. A wide search on many threads holds more counts at once, so
+that every thread has work: about 80 MB more here with `-t 8`, and never more
+than 2 GiB more.
 
 These times are for the default `--split`, which searches all of the blocks for
 `k` up to 4. A split searches only half of them, which takes about half as long

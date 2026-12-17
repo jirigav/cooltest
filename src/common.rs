@@ -1,3 +1,4 @@
+use crate::autotest::Level;
 use crate::complementary::ComplementaryCommand;
 use crate::split::Split;
 use clap::{Args, Parser, Subcommand};
@@ -48,9 +49,9 @@ pub(crate) use statusln;
 /// CoolTest tests whether the data in a file look random.
 ///
 /// Without a command, CoolTest runs autotest: a histogram search for each of several block sizes,
-/// then the complementary tests, with alpha divided between all of them. The commands run one
-/// test with settings of your choice. The exit code is 0 when the data pass, 1 when the
-/// randomness hypothesis is rejected and 2 on an error.
+/// then the complementary tests, with alpha divided between all of them; --level chooses how many
+/// tests. The commands run one test with settings of your choice. The exit code is 0 when the
+/// data pass, 1 when the randomness hypothesis is rejected and 2 on an error.
 #[derive(Parser, Debug)]
 #[command(
     version,
@@ -150,9 +151,14 @@ pub(crate) struct SplitArgs {
 /// Options of autotest, which runs when no command is given.
 #[derive(Args, Debug, Clone, Serialize)]
 pub(crate) struct AutotestArgs {
-    /// Smallest block size in bits of the histogram searches after the byte histogram, which
-    /// continue with twice that, four times, ... up to 512; the linear-complexity test uses it
-    /// too. Set it to the output size of the tested function.
+    /// How many tests to run. Each level runs the tests of the level before it first, then its
+    /// own; alpha is divided between all of them.
+    #[arg(short, long, value_enum, default_value_t = Level::Quick)]
+    pub(crate) level: Level,
+
+    /// Block size in bits of the histogram searches after the byte histogram, which continue
+    /// with twice that, four times, ... up to 512 (1024 with --level long); the
+    /// linear-complexity test uses it too. Set it to the output size of the tested function.
     #[arg(short, long, default_value_t = 128, value_parser = parse_block_size)]
     pub(crate) block: usize,
 

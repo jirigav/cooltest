@@ -48,7 +48,17 @@ Replace `<file>` with the path to the binary file you wish to test. This runs au
 1. A histogram search for each of several block sizes: 8, then 128, 256 and 512 bits by default, with a histogram width chosen for each.
 2. The three [complementary tests](#complementary-tests).
 
-The significance level (`-a`, default 0.0001) is divided between all of these tests. Autotest prints each test's p-value and one verdict, and stops at the first test that rejects the randomness hypothesis. On 100 MB of random data it takes about 15 seconds on one thread, or 4 seconds on 8 threads (`-t 8`).
+The significance level (`-a`, default 0.0001) is divided between all of these tests. Autotest prints each test's p-value and one verdict, and stops at the first test that rejects the randomness hypothesis.
+
+`--level` sets how many tests autotest runs:
+
+| Level | Tests | Time for 1 GB |
+| --- | --- | --- |
+| `quick` (default) | 9: the steps above | under 2 minutes on one thread |
+| `medium` | 40: those of quick, then wider histograms (`k = 8` for 16-bit blocks, 5 for 32-bit blocks, 4 up to 256-bit blocks), also of 320-, 384- and 448-bit blocks, the SAC data of SHA-1 and other 160- to 224-bit functions, and the complementary tests in more settings | about 2 hours with `-t 4` |
+| `long` | 50: those of medium, then `k = 6` for 32-bit blocks, 5 up to 128-bit blocks and 4 for 320-bit blocks, also of 768- and 1024-bit blocks | about 4.5 hours with `-t 8` |
+
+Each level runs the tests of the level before it first, so it rejects what a shorter level rejects about as fast. The exception is a p-value just below the shorter level's corrected alpha, since alpha is divided by 40 at `medium` and by 50 at `long`, against 9 at `quick`. The histogram searches take most of the time, which grows in proportion to the size of the file; the result does not depend on the number of threads. Memory is about twice the size of the file: 1.9 GB for 1 GB at `quick` and 2.2 GB at `medium`; the widest searches of `long` take about 1 GB more on 8 threads. [Example 2](examples/02-autotest.md) lists the tests of each level and shows data that only `medium` rejects.
 
 Each command runs one test with the settings you choose:
 
@@ -108,6 +118,8 @@ Autotest runs each test with its default options:
 - **linear-complexity:** with block size `-b`.
 
 With the default ladder, that is 9 tests in all (4 histogram searches and 5 complementary tests), so the significance level of each is 0.0001 / 9. `--no-complementary` runs only the histogram searches, as autotest did before.
+
+`--level medium` adds the pair-difference test on the halves of its other block sizes and on consecutive blocks of every block size, as for counter or low-Hamming-weight inputs; the collision test on 64-bit values, which finds a repeated output, as from a short cycle; and the linear-complexity test with 1 000 000 bits per lane, which finds a recurrence of degree up to about 500 000. `--level long` adds the pair-difference tests of its 768- and 1024-bit blocks.
 
 On the SAC data of the paper's benchmark, the pair-difference test detects more rounds than the histogram search with `k = 3` (default split, alpha 1e-4):
 

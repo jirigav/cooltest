@@ -78,12 +78,136 @@ Note that block size 8 did **not** reject. A byte histogram cannot see a pattern
 that only appears once bytes are grouped into 4-byte outputs, which is exactly
 why the ladder is worth sweeping.
 
+## Levels
+
+`--level` sets how many tests autotest runs. The run above is the default,
+`quick`. Each level runs every test of the level before it first, then its own,
+with alpha divided between all of them:
+
+| Level | Tests | Time for 1 GB |
+| --- | --- | --- |
+| `quick` (default) | 9 | under 2 minutes on one thread |
+| `medium` | 40 | about 2 hours on 4 threads (`-t 4`) |
+| `long` | 50 | about 4.5 hours on 8 threads (`-t 8`) |
+
+`medium` adds, in the order it runs them:
+
+1. The complementary tests in more settings: the pair-difference test on the
+   halves of its new block sizes and on consecutive blocks of every block size,
+   the collision test on 64-bit values, and the linear-complexity test with
+   1 000 000 bits per lane.
+2. Histogram searches, from the fastest to the slowest. At each block size it
+   searches with `k = 3` and with the widest `k` it affords there: 8 for 16-bit
+   blocks, 5 for 32-bit blocks, 4 up to 256-bit blocks and 3 above. The block
+   sizes are 16, 32 and 64; the ladder from `-b` up to 512; and 320, 384 and
+   448, the blocks of SAC data of 160-, 192- and 224-bit functions such as
+   SHA-1 and SHA-224.
+
+`long` adds the widest histograms of all: `k = 6` for 32-bit blocks, 5 up to
+128-bit blocks and 4 up to 320-bit blocks. Its ladder goes on to 1024 bits, and
+it adds 768-bit blocks, the SAC data of 384-bit functions. The searches of a
+level take most of its time, and their time grows in proportion to the size of
+the file.
+
+`data/parity.bin` shows what the wider histograms add. In each 32-bit word,
+bits 3, 11, 19 and 27 have even parity with probability 0.51 instead of 0.5.
+Any three of these four bits are fair and independent, so no histogram of
+3 bits can see the dependency, and `quick` passes the file:
+
+```
+$ cooltest data/parity.bin
+```
+
+```
+All tests (alpha 1e-4 divided by 9 tests):
+  Histogram search, block size 8, k = 8               p = 5e-2
+  Histogram search, block size 128, k = 3             p = 1e0
+  Histogram search, block size 256, k = 2             p = 9e-1
+  Histogram search, block size 512, k = 2             p = 4e-1
+  Pair-difference test, block size 128, 32-bit lanes  p = 9e-2
+  Pair-difference test, block size 256, 32-bit lanes  p = 1e0
+  Pair-difference test, block size 512, 32-bit lanes  p = 1e0
+  Collision test, 32-bit values                       p = 8e-1
+  Linear-complexity test, block size 128              p = 1e0
+
+As the p-value >= alpha 1e-5, the randomness hypothesis cannot be rejected.
+= CoolTest could not find statistically significant non-randomness.
+```
+
+`medium` rejects it:
+
+```
+$ cooltest --level medium -t 4 data/parity.bin
+```
+
+```
+Testing block size 32; k = 5 (golden split) ...
+Block size 32, 2000000 blocks.
+Golden-ratio split: 999999 blocks for the search, 1000001 for the test.
+Searching for distinguisher...
+Distinguisher: Histogram { bits: [0, 3, 11, 19, 27], ... }
+Early stopping: p-value 2e-91 < corrected alpha 3e-6
+...
+All tests (alpha 1e-4 divided by 40 tests):
+  Quick:
+    Histogram search, block size 8, k = 8                           p = 5e-2
+    Histogram search, block size 128, k = 3                         p = 1e0
+    Histogram search, block size 256, k = 2                         p = 9e-1
+    Histogram search, block size 512, k = 2                         p = 4e-1
+    Pair-difference test, block size 128, 32-bit lanes              p = 9e-2
+    Pair-difference test, block size 256, 32-bit lanes              p = 1e0
+    Pair-difference test, block size 512, 32-bit lanes              p = 1e0
+    Collision test, 32-bit values                                   p = 8e-1
+    Linear-complexity test, block size 128                          p = 1e0
+  Added by medium:
+    Pair-difference test, block size 16, 8-bit lanes                p = 7e-1
+    Pair-difference test, block size 32, 16-bit lanes               p = 1e0
+    Pair-difference test, block size 64, 32-bit lanes               p = 3e-1
+    Pair-difference test, block size 320, 32-bit lanes              p = 1e0
+    Pair-difference test, block size 384, 32-bit lanes              p = 1e0
+    Pair-difference test, block size 448, 32-bit lanes              p = 8e-1
+    Pair-difference test, consecutive 8-bit blocks, 8-bit lanes     p = 5e-1
+    Pair-difference test, consecutive 16-bit blocks, 16-bit lanes   p = 1e0
+    Pair-difference test, consecutive 32-bit blocks, 32-bit lanes   p = 1e-1
+    Pair-difference test, consecutive 64-bit blocks, 32-bit lanes   p = 3e-1
+    Pair-difference test, consecutive 128-bit blocks, 32-bit lanes  p = 1e0
+    Pair-difference test, consecutive 256-bit blocks, 32-bit lanes  p = 7e-1
+    Pair-difference test, consecutive 320-bit blocks, 32-bit lanes  p = 1e0
+    Pair-difference test, consecutive 384-bit blocks, 32-bit lanes  p = 1e0
+    Pair-difference test, consecutive 448-bit blocks, 32-bit lanes  p = 9e-1
+    Pair-difference test, consecutive 512-bit blocks, 32-bit lanes  p = 1e0
+    Collision test, 64-bit values                                   p = 1e0
+    Linear-complexity test, block size 128, 1000000-bit lanes       p = 1e0
+    Histogram search, block size 16, k = 3                          p = 5e-1
+    Histogram search, block size 32, k = 3                          p = 1e0
+    Histogram search, block size 16, k = 8                          p = 1e-2
+    Histogram search, block size 64, k = 3                          p = 1e0
+    Histogram search, block size 32, k = 5                          p = 2e-91
+    Histogram search, block size 64, k = 4                          not run
+    Histogram search, block size 256, k = 3                         not run
+    Histogram search, block size 320, k = 3                         not run
+    Histogram search, block size 384, k = 3                         not run
+    Histogram search, block size 448, k = 3                         not run
+    Histogram search, block size 512, k = 3                         not run
+    Histogram search, block size 128, k = 4                         not run
+    Histogram search, block size 256, k = 4                         not run
+
+As the p-value < alpha 3e-6, the randomness hypothesis is REJECTED.
+= Data is not random.
+```
+
+The first search with more than 3 bits, `k = 5` on 32-bit blocks, finds the
+four bits, with bit 0 along unused, and rejects after 25 seconds on 4 threads.
+The searches after it do not run.
+
 ## What the options change
 
 - **`-b`:** a floor on the ladder rather than an exact choice. `-b 32` runs
   block sizes 8, 32, 64, 128, 256 and 512, and `-b 1024` runs 8 and 1024. Set it
   to the output size of the tested function. The linear-complexity test uses it
-  as its block size.
+  as its block size. At `medium` and `long` the block sizes of the ladder get
+  the same widest `k` as any other block size of their size: `-b 160` gives a
+  search of 160-bit blocks with `k = 4`.
 - **`-k`:** not taken. Autotest picks a histogram width per block size, and
   `cooltest search -b <B> -k <K> <file>` runs one search with the width you
   choose ([Example 3](03-block-size-and-k.md)).

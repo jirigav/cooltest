@@ -160,9 +160,33 @@ fn keep_best(a: Histogram, b: Histogram) -> Histogram {
 // a_0 < a_1 < ... of T. The subsets whose largest bit is `m` then occupy the contiguous ranks
 // C(m, j)..C(m + 1, j), which lets one task per largest bit write its own slice of the counts.
 
-/// Widest-layer AND-counts kept in memory at once (256 MiB). Searches with more `k`-subsets than
-/// this run in several passes over the data, one per group of largest bits.
+/// Widest-layer AND-counts kept in memory at once (256 MiB), unless [`top_layer_budget`] needs
+/// more to keep the threads busy. Searches with more `k`-subsets than this run in several passes
+/// over the data, one per group of largest bits.
 const TOP_LAYER_BUDGET: usize = 1 << 25;
+
+/// The most widest-layer AND-counts kept in memory at once, however many threads (2 GiB).
+const MAX_TOP_LAYER_BUDGET: usize = 1 << 28;
+
+/// Widest-layer AND-counts per pass of a `k`-bit search of `n`-bit blocks on `threads` threads.
+///
+/// A pass counts the subsets of each of its largest bits as one task. Near the top of a wide block
+/// a largest bit has so many subsets that a pass of [`TOP_LAYER_BUDGET`] holds fewer of them than
+/// there are threads, and the other threads wait: a search of 128-bit blocks with `k = 5` kept
+/// about 4 of 8 threads busy. The budget therefore grows until a pass holds two largest bits per
+/// thread, up to [`MAX_TOP_LAYER_BUDGET`]; that search then keeps 6.5 threads busy and takes 0.6
+/// times as long. The result does not depend on the budget.
+fn top_layer_budget(n: usize, k: usize, threads: usize) -> usize {
+    if k == 0 || k > n {
+        return TOP_LAYER_BUDGET;
+    }
+    // C(n - 1, k - 1): the subsets whose largest bit is the top bit, the largest share.
+    let top_share =
+        (0..k.saturating_sub(1)).fold(1usize, |c, i| c.saturating_mul(n - 1 - i) / (i + 1));
+    top_share
+        .saturating_mul(2 * threads)
+        .clamp(TOP_LAYER_BUDGET, MAX_TOP_LAYER_BUDGET)
+}
 
 /// Refuse searches whose narrower layers alone would need more counters than this (8 GiB).
 const MAX_LOWER_COUNTS: usize = 1 << 30;
@@ -494,7 +518,8 @@ fn for_each_group(
 /// The best `k`-bit histogram distinguisher on `data`, or `None` when the block has fewer than `k`
 /// bits. Runs in the current rayon pool; the result does not depend on the number of threads.
 pub(crate) fn search(data: &Data, k: usize) -> Result<Option<Histogram>, String> {
-    search_with_budget(data, k, TOP_LAYER_BUDGET)
+    let budget = top_layer_budget(data.block_size(), k, rayon::current_num_threads());
+    search_with_budget(data, k, budget)
 }
 
 fn search_with_budget(data: &Data, k: usize, budget: usize) -> Result<Option<Histogram>, String> {
@@ -601,6 +626,18 @@ mod tests {
             block[0] = (block[0] & !0x10) | ((block[0] & 0x01) << 4);
         }
         raw
+    }
+
+    #[test]
+    fn test_top_layer_budget() {
+        // Enough already: 2 * 24 threads * C(127, 2) counts fit in the default budget.
+        assert_eq!(top_layer_budget(128, 3, 24), TOP_LAYER_BUDGET);
+        assert_eq!(top_layer_budget(256, 4, 4), TOP_LAYER_BUDGET);
+        // Two largest bits of 128-bit blocks per thread at k = 5: 2 * 8 * C(127, 4).
+        assert_eq!(top_layer_budget(128, 5, 8), 16 * 10_334_625);
+        assert_eq!(top_layer_budget(512, 4, 24), MAX_TOP_LAYER_BUDGET);
+        assert_eq!(top_layer_budget(8, 9, 4), TOP_LAYER_BUDGET);
+        assert_eq!(top_layer_budget(8, 0, 4), TOP_LAYER_BUDGET);
     }
 
     /// Every candidate's bins, recovered from AND-counts, must equal the naive count, across

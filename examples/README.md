@@ -20,7 +20,7 @@ python generate_data.py
 | # | Example | Shows |
 | --- | --- | --- |
 | 1 | [Test a file with the default settings](01-default-run.md) | What autotest prints for a pass and a rejection, and how to read a histogram |
-| 2 | [How autotest works](02-autotest.md) | The ladder of block sizes, the complementary tests and the corrected alpha, for data whose structure you do not know |
+| 2 | [How autotest works](02-autotest.md) | The ladder of block sizes, the complementary tests, the corrected alpha and the three levels, for data whose structure you do not know |
 | 3 | [Choose the block size and histogram width by hand](03-block-size-and-k.md) | `cooltest search` with `-b` and `-k`, and how much a mismatched block size costs |
 | 4 | [Save the result as JSON and re-use the distinguisher](04-json-and-evaluate.md) | `-j` and `cooltest evaluate-distinguisher`, for a verdict on data the search never saw |
 | 5 | [Use the exit code in a script](05-exit-code.md) | The exit code and `-q` for automated checks |
